@@ -26,12 +26,14 @@ import { useBinanceRates } from '@/hooks/use-binance-rates';
 import { useAppStore } from '@/lib/store';
 import {
   calculateExchangeRateFromAmounts,
+  calculateReceivedTargetAmount,
   calculateSourceAmountFromTarget,
   calculateTargetAmountFromSource,
   isExchangeableTransferPair,
   recalculateTransferAmounts,
 } from '@/lib/transfers/exchange-calculations';
 import {
+  isPositiveExchangeRate,
   isSameCurrencyTransfer,
   getTotalDebitMinor,
   parseCommissionMinor,
@@ -164,7 +166,11 @@ export function DesktopTransfer() {
       description:
         prev.description || result.suggestedDescription || 'Transferencia',
       exchangeRate: exchangeRate || prev.exchangeRate,
-      rateSource: exchangeRate ? 'Custom' : 'Custom',
+      // A scan without a rate must not claim the user picked a custom rate:
+      // that would block the active rate from being applied.
+      rateSource: isPositiveExchangeRate(exchangeRate)
+        ? 'Custom'
+        : prev.rateSource,
     }));
 
     if (targetAmt > 0) {
@@ -409,8 +415,15 @@ export function DesktopTransfer() {
       return;
     }
 
-    // If Custom, respect it (don't auto update rate from sources)
-    if (transferData.rateSource === 'Custom') return;
+    // A custom source only owns the rate once it has one; otherwise the form
+    // would stay pinned without a rate and never convert. Without a rate we
+    // only fall back to the active USD/VES rate for the pair it describes.
+    if (transferData.rateSource === 'Custom') {
+      if (isPositiveExchangeRate(transferData.exchangeRate)) return;
+      if (!isExchangeableTransferPair(from.currencyCode, to.currencyCode)) {
+        return;
+      }
+    }
 
     // Determine the base rate to use
     let baseRate = activeUsdVes;
@@ -518,7 +531,7 @@ export function DesktopTransfer() {
     const to = getToAccount();
 
     if (!from || !to) {
-      return transferData.amount;
+      return 0;
     }
 
     if (isSameCurrencyTransfer(from.currencyCode, to.currencyCode)) {
@@ -532,20 +545,14 @@ export function DesktopTransfer() {
       return targetAmount;
     }
 
-    if (
-      from.currencyCode !== to.currencyCode &&
-      transferData.exchangeRate &&
-      transferData.exchangeRate > 0
-    ) {
-      return calculateTargetAmountFromSource(
-        transferData.amount,
-        from.currencyCode,
-        to.currencyCode,
-        transferData.exchangeRate
-      );
-    }
-
-    return transferData.amount;
+    return (
+      calculateReceivedTargetAmount({
+        amountMajor: transferData.amount,
+        fromCurrency: from.currencyCode,
+        toCurrency: to.currencyCode,
+        exchangeRate: transferData.exchangeRate,
+      }) ?? 0
+    );
   };
 
   const isFormValid = () => {

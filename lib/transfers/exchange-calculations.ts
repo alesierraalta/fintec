@@ -88,6 +88,31 @@ export function calculateTargetAmountFromSource(
   return fromMinorUnits(targetMinor, toCurrency);
 }
 
+/**
+ * Amount the destination account receives. Returns undefined when it cannot be
+ * known from a real rate, so a cross-currency transfer is never shown or saved
+ * as if one unit of the source equaled one unit of the destination.
+ */
+export function calculateReceivedTargetAmount(input: {
+  amountMajor: number;
+  fromCurrency?: string;
+  toCurrency?: string;
+  exchangeRate?: number;
+}): number | undefined {
+  const { amountMajor, fromCurrency, toCurrency, exchangeRate } = input;
+
+  if (!fromCurrency || !toCurrency) return undefined;
+  if (isSameCurrencyTransfer(fromCurrency, toCurrency)) return amountMajor;
+  if (!isPositiveFinite(exchangeRate)) return undefined;
+
+  return calculateTargetAmountFromSource(
+    amountMajor,
+    fromCurrency,
+    toCurrency,
+    exchangeRate
+  );
+}
+
 export function calculateSourceAmountFromTarget(
   targetAmountMajor: number,
   fromCurrency: string,

@@ -9,18 +9,60 @@ export function isSameCurrencyTransfer(
   return Boolean(fromCurrency && toCurrency && fromCurrency === toCurrency);
 }
 
-export function getEffectiveExchangeRateForTransfer(
-  fromCurrency?: string,
-  toCurrency?: string,
-  exchangeRate?: number
-): number {
-  if (isSameCurrencyTransfer(fromCurrency, toCurrency)) {
-    return 1;
+export function isPositiveExchangeRate(rate?: number | null): rate is number {
+  return typeof rate === 'number' && Number.isFinite(rate) && rate > 0;
+}
+
+export interface ResolveTransferExchangeRateInput {
+  fromCurrency?: string | null;
+  toCurrency?: string | null;
+  requestedRate?: number | null;
+}
+
+export type TransferExchangeRateResolution =
+  | { ok: true; rate: number }
+  | { ok: false; message: string };
+
+/**
+ * Resolves the rate a transfer must be recorded with.
+ *
+ * A cross-currency transfer can never fall back to 1: it would record the source
+ * amount as the destination amount. When the currencies are unknown we also
+ * refuse, because there is no evidence that 1 is correct.
+ */
+export function resolveTransferExchangeRate({
+  fromCurrency,
+  toCurrency,
+  requestedRate,
+}: ResolveTransferExchangeRateInput): TransferExchangeRateResolution {
+  if (
+    isSameCurrencyTransfer(fromCurrency ?? undefined, toCurrency ?? undefined)
+  ) {
+    return { ok: true, rate: 1 };
   }
-  if (typeof exchangeRate === 'number' && Number.isFinite(exchangeRate) && exchangeRate > 0) {
-    return exchangeRate;
+
+  if (requestedRate !== undefined && requestedRate !== null) {
+    if (!isPositiveExchangeRate(requestedRate)) {
+      return {
+        ok: false,
+        message: 'exchangeRate must be a positive finite number',
+      };
+    }
+    return { ok: true, rate: requestedRate };
   }
-  return 1;
+
+  if (!fromCurrency || !toCurrency) {
+    return {
+      ok: false,
+      message:
+        'An exchange rate is required when the source and destination currencies are unknown',
+    };
+  }
+
+  return {
+    ok: false,
+    message: `An exchange rate is required between ${fromCurrency} and ${toCurrency}`,
+  };
 }
 
 export function getTargetMinorForTransfer(
@@ -33,7 +75,11 @@ export function getTargetMinorForTransfer(
   if (isSameCurrencyTransfer(fromCurrency, toCurrency)) {
     return sourceMinor;
   }
-  if (typeof exchangeRate !== 'number' || !Number.isFinite(exchangeRate) || exchangeRate <= 0) {
+  if (
+    typeof exchangeRate !== 'number' ||
+    !Number.isFinite(exchangeRate) ||
+    exchangeRate <= 0
+  ) {
     return 0;
   }
   const RATE_SCALE = 1_000_000;
@@ -49,7 +95,10 @@ export function getTotalDebitMinor(
   if (!Number.isSafeInteger(amountMinor) || amountMinor < 0) {
     throw new Error('amountMinor must be a non-negative safe integer');
   }
-  if (commission !== 0 && (!Number.isSafeInteger(commission) || commission < 0)) {
+  if (
+    commission !== 0 &&
+    (!Number.isSafeInteger(commission) || commission < 0)
+  ) {
     throw new Error('commissionMinor must be a non-negative safe integer');
   }
   const total = amountMinor + commission;
@@ -80,7 +129,8 @@ export function parseCommissionMinor(
   const factor = Math.pow(10, decimals);
   const scaled = major * factor;
   const minor = Math.round(scaled);
-  if (!Number.isSafeInteger(minor)) throw new Error('commission overflows safe integer');
+  if (!Number.isSafeInteger(minor))
+    throw new Error('commission overflows safe integer');
   // check over-precision by comparing round-trip
   const reconstructed = minor / factor;
   const diff = Math.abs(reconstructed - major);
@@ -90,7 +140,9 @@ export function parseCommissionMinor(
     // over-precision: check decimal places
     const parts = String(major).split('.');
     if (parts[1] && parts[1].length > decimals) {
-      throw new Error(`commission exceeds ${decimals} decimal places for ${currencyCode}`);
+      throw new Error(
+        `commission exceeds ${decimals} decimal places for ${currencyCode}`
+      );
     }
   }
   // final strict check: ensure string representation doesn't have excess decimals after rounding
@@ -99,11 +151,15 @@ export function parseCommissionMinor(
     // scientific notation, rely on tolerance already
   } else if (str.includes('.')) {
     const decLen = str.split('.')[1]?.length ?? 0;
-    if (decLen > decimals) throw new Error(`commission exceeds ${decimals} decimal places`);
+    if (decLen > decimals)
+      throw new Error(`commission exceeds ${decimals} decimal places`);
   }
   return minor;
 }
 
 export function isValidCommissionMinor(value: unknown): boolean {
-  return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
+  return (
+    value === undefined ||
+    (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+  );
 }

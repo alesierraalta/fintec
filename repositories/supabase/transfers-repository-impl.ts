@@ -12,6 +12,7 @@ import { mapSupabaseTransactionToDomain } from './mappers';
 import { supabase } from './client';
 import { getOwnedAccountScope, hasOwnedAccounts } from './account-scope';
 import { getMemoizedOwnedAccountScope } from './memoized-account-scope';
+import { resolveTransferExchangeRate } from '@/lib/transfers/transfer-policy';
 import {
   TRANSFER_TRANSACTION_LIST_PROJECTION,
   TRANSFER_TRANSACTION_DELETE_PROJECTION,
@@ -124,8 +125,12 @@ export class SupabaseTransfersRepository implements TransfersRepository {
       const toTransaction =
         transactions.find((t) => t.type === 'TRANSFER_IN') || null;
       const commissionMinor = feeByTransfer.get(transferId);
-      const amountMinor = fromTransaction?.amountMinor || toTransaction?.amountMinor || 0;
-      const totalDebitMinor = commissionMinor !== undefined ? amountMinor + commissionMinor : amountMinor;
+      const amountMinor =
+        fromTransaction?.amountMinor || toTransaction?.amountMinor || 0;
+      const totalDebitMinor =
+        commissionMinor !== undefined
+          ? amountMinor + commissionMinor
+          : amountMinor;
 
       return {
         id: transferId,
@@ -155,11 +160,18 @@ export class SupabaseTransfersRepository implements TransfersRepository {
 
     let commissionMinor: number | null = null;
     if (input.commissionMinor !== undefined && input.commissionMinor !== null) {
-      if (!Number.isSafeInteger(input.commissionMinor) || input.commissionMinor < 0) {
+      if (
+        !Number.isSafeInteger(input.commissionMinor) ||
+        input.commissionMinor < 0
+      ) {
         throw new Error('commissionMinor must be a non-negative safe integer');
       }
       commissionMinor = input.commissionMinor;
-    } else if (input.commissionMajor !== undefined && input.commissionMajor !== null && String(input.commissionMajor).trim() !== '') {
+    } else if (
+      input.commissionMajor !== undefined &&
+      input.commissionMajor !== null &&
+      String(input.commissionMajor).trim() !== ''
+    ) {
       const raw = input.commissionMajor;
       if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
         throw new Error('commissionMajor must be a non-negative finite number');
@@ -177,37 +189,47 @@ export class SupabaseTransfersRepository implements TransfersRepository {
       } catch {
         commissionMinor = Math.round(raw * 100);
       }
-      if (!Number.isSafeInteger(commissionMinor!)) throw new Error('commission overflows');
+      if (!Number.isSafeInteger(commissionMinor!))
+        throw new Error('commission overflows');
     }
 
-    // Resolve effective exchange rate: force 1 for same-currency transfers
-    let effectiveRate: number | undefined = input.exchangeRate;
+    // Resolve effective exchange rate: force 1 for same-currency transfers and
+    // refuse to record a cross-currency transfer without a real rate.
+    let accountCurrencies:
+      | { fromCurrency?: string; toCurrency?: string }
+      | undefined;
     try {
-      const scope = await this.getAccountScope(userId);
-      // Fetch accounts to determine currencies if possible
+      await this.getAccountScope(userId);
       const { data: accounts } = await this.client
         .from('accounts')
         .select('id, currency_code')
         .in('id', [input.fromAccountId, input.toAccountId]);
-      const fromAcc = (accounts as any[])?.find((a) => a.id === input.fromAccountId);
-      const toAcc = (accounts as any[])?.find((a) => a.id === input.toAccountId);
-      if (fromAcc && toAcc && fromAcc.currency_code === toAcc.currency_code) {
-        effectiveRate = 1;
-      } else if (effectiveRate === undefined || effectiveRate === null) {
-        effectiveRate = 1;
-      } else if (typeof effectiveRate !== 'number' || !Number.isFinite(effectiveRate) || effectiveRate <= 0) {
-        throw new Error('exchangeRate must be a positive finite number');
+      const fromAcc = (accounts as any[])?.find(
+        (a) => a.id === input.fromAccountId
+      );
+      const toAcc = (accounts as any[])?.find(
+        (a) => a.id === input.toAccountId
+      );
+      if (fromAcc && toAcc) {
+        accountCurrencies = {
+          fromCurrency: fromAcc.currency_code,
+          toCurrency: toAcc.currency_code,
+        };
       }
-    } catch (e) {
-      if ((e as Error).message?.includes('exchangeRate')) throw e;
-      // Fallback: use provided rate or 1
-      if (effectiveRate === undefined || effectiveRate === null) effectiveRate = 1;
-      if (typeof effectiveRate !== 'number' || !Number.isFinite(effectiveRate) || effectiveRate <= 0) {
-        throw new Error('exchangeRate must be a positive finite number');
-      }
+    } catch {
+      // Unknown currencies are handled by the resolver: it refuses to assume 1
+      accountCurrencies = undefined;
     }
 
-    const exchangeRate = effectiveRate;
+    const rateResolution = resolveTransferExchangeRate({
+      ...accountCurrencies,
+      requestedRate: input.exchangeRate,
+    });
+    if (!rateResolution.ok) {
+      throw new Error(rateResolution.message);
+    }
+
+    const exchangeRate = rateResolution.rate;
 
     let data: any;
     let error: any;
@@ -234,22 +256,31 @@ export class SupabaseTransfersRepository implements TransfersRepository {
           msg.toLowerCase().includes('could not find the function') ||
           msg.includes('schema cache'));
       if (needsFallback) {
-        const fallback: any = await (this.client as any).rpc('create_transfer', {
-          p_user_id: userId,
-          p_from_account_id: input.fromAccountId,
-          p_to_account_id: input.toAccountId,
-          p_amount_major: amountMajor,
-          p_description: input.description || 'Transferencia',
-          p_date: input.date || new Date().toISOString().split('T')[0],
-          p_exchange_rate: exchangeRate,
-          p_rate_source: input.rateSource || null,
-        });
+        const fallback: any = await (this.client as any).rpc(
+          'create_transfer',
+          {
+            p_user_id: userId,
+            p_from_account_id: input.fromAccountId,
+            p_to_account_id: input.toAccountId,
+            p_amount_major: amountMajor,
+            p_description: input.description || 'Transferencia',
+            p_date: input.date || new Date().toISOString().split('T')[0],
+            p_exchange_rate: exchangeRate,
+            p_rate_source: input.rateSource || null,
+          }
+        );
         // If fallback succeeded, use it and drop commission (will be stored as NULL until migration)
         if (!fallback.error) {
           data = fallback.data;
           error = null;
-          if (commissionMinor !== null && commissionMinor !== undefined && commissionMinor !== 0) {
-            console.warn('[transfers] commission ignored — legacy create_transfer without p_commission_minor, apply migration 20260828120000');
+          if (
+            commissionMinor !== null &&
+            commissionMinor !== undefined &&
+            commissionMinor !== 0
+          ) {
+            console.warn(
+              '[transfers] commission ignored — legacy create_transfer without p_commission_minor, apply migration 20260828120000'
+            );
           }
         }
       }
@@ -278,8 +309,15 @@ export class SupabaseTransfersRepository implements TransfersRepository {
       fromCurrency: data.fromCurrency || data.from_currency,
       toCurrency: data.toCurrency || data.to_currency,
       exchangeRate: data.exchangeRate || data.exchange_rate,
-      commissionMinor: data.commissionMinor ?? data.commission_minor ?? data.feeMinor ?? data.fee_minor ?? commissionMinor ?? undefined,
-      totalDebitMinor: data.totalDebitMinor ?? data.total_debit_minor ?? undefined,
+      commissionMinor:
+        data.commissionMinor ??
+        data.commission_minor ??
+        data.feeMinor ??
+        data.fee_minor ??
+        commissionMinor ??
+        undefined,
+      totalDebitMinor:
+        data.totalDebitMinor ?? data.total_debit_minor ?? undefined,
     };
   }
 

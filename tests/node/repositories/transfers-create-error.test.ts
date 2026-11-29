@@ -14,6 +14,9 @@ describe('SupabaseTransfersRepository create() schema error handling', () => {
         fromAccountId: 'acc-1',
         toAccountId: 'acc-2',
         amountMajor: 100,
+        // These cases assert RPC error mapping; a same-currency transfer
+        // carries rate 1 and needs no account read.
+        exchangeRate: 1,
       })
     ).rejects.toThrow(
       'create_transfer RPC is not available — check that the migration was applied and PostgREST schema is up to date'
@@ -33,6 +36,9 @@ describe('SupabaseTransfersRepository create() schema error handling', () => {
         fromAccountId: 'acc-1',
         toAccountId: 'acc-2',
         amountMajor: 100,
+        // These cases assert RPC error mapping; a same-currency transfer
+        // carries rate 1 and needs no account read.
+        exchangeRate: 1,
       })
     ).rejects.toThrow('Source account not found');
   });
@@ -50,6 +56,9 @@ describe('SupabaseTransfersRepository create() schema error handling', () => {
         fromAccountId: 'acc-1',
         toAccountId: 'acc-2',
         amountMajor: 100,
+        // These cases assert RPC error mapping; a same-currency transfer
+        // carries rate 1 and needs no account read.
+        exchangeRate: 1,
       })
     ).rejects.toThrow('Insufficient balance');
   });
@@ -67,6 +76,9 @@ describe('SupabaseTransfersRepository create() schema error handling', () => {
         fromAccountId: 'acc-1',
         toAccountId: 'acc-2',
         amountMajor: 100,
+        // These cases assert RPC error mapping; a same-currency transfer
+        // carries rate 1 and needs no account read.
+        exchangeRate: 1,
       })
     ).rejects.toThrow('Failed to create transfer');
   });
