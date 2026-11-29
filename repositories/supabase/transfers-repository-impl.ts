@@ -12,7 +12,11 @@ import { mapSupabaseTransactionToDomain } from './mappers';
 import { supabase } from './client';
 import { getOwnedAccountScope, hasOwnedAccounts } from './account-scope';
 import { getMemoizedOwnedAccountScope } from './memoized-account-scope';
-import { resolveTransferExchangeRate } from '@/lib/transfers/transfer-policy';
+import {
+  isPositiveExchangeRate,
+  resolveTransferExchangeRate,
+  TransferExchangeRateRequiredError,
+} from '@/lib/transfers/transfer-policy';
 import {
   TRANSFER_TRANSACTION_LIST_PROJECTION,
   TRANSFER_TRANSACTION_DELETE_PROJECTION,
@@ -195,30 +199,50 @@ export class SupabaseTransfersRepository implements TransfersRepository {
 
     // Resolve effective exchange rate: force 1 for same-currency transfers and
     // refuse to record a cross-currency transfer without a real rate.
+    // The account read has to be honest first: a missing or unreadable account
+    // is an account problem, never a rate problem, and it must be reported as
+    // such instead of being masked by the rate guard.
     let accountCurrencies:
       | { fromCurrency?: string; toCurrency?: string }
       | undefined;
+    let accountPairRead = false;
+    let accountProblem: string | null = null;
     try {
       await this.getAccountScope(userId);
-      const { data: accounts } = await this.client
+      const { data: accounts, error: accountsError } = await this.client
         .from('accounts')
         .select('id, currency_code')
         .in('id', [input.fromAccountId, input.toAccountId]);
-      const fromAcc = (accounts as any[])?.find(
-        (a) => a.id === input.fromAccountId
-      );
-      const toAcc = (accounts as any[])?.find(
-        (a) => a.id === input.toAccountId
-      );
-      if (fromAcc && toAcc) {
-        accountCurrencies = {
-          fromCurrency: fromAcc.currency_code,
-          toCurrency: toAcc.currency_code,
-        };
+      if (accountsError) {
+        accountProblem = `Failed to read transfer accounts: ${accountsError.message}`;
+      } else {
+        const rows = (accounts as any[]) || [];
+        const fromAcc = rows.find((a) => a.id === input.fromAccountId);
+        const toAcc = rows.find((a) => a.id === input.toAccountId);
+        if (!fromAcc) {
+          accountProblem = 'Source account not found';
+        } else if (!toAcc) {
+          accountProblem = 'Destination account not found';
+        } else {
+          accountCurrencies = {
+            fromCurrency: fromAcc.currency_code,
+            toCurrency: toAcc.currency_code,
+          };
+          accountPairRead = true;
+        }
       }
-    } catch {
-      // Unknown currencies are handled by the resolver: it refuses to assume 1
-      accountCurrencies = undefined;
+    } catch (readError) {
+      const message =
+        readError instanceof Error ? readError.message : String(readError);
+      accountProblem = `Failed to read transfer accounts: ${message}`;
+    }
+
+    // Without a readable account pair the transfer cannot be proven to be
+    // same-currency, so nothing may be recorded 1:1: surface the account problem
+    // and refuse. With an explicit positive rate the write continues and the
+    // database reports the account problem itself.
+    if (!accountPairRead && !isPositiveExchangeRate(input.exchangeRate)) {
+      throw new Error(accountProblem || 'Failed to read transfer accounts');
     }
 
     const rateResolution = resolveTransferExchangeRate({
@@ -226,7 +250,7 @@ export class SupabaseTransfersRepository implements TransfersRepository {
       requestedRate: input.exchangeRate,
     });
     if (!rateResolution.ok) {
-      throw new Error(rateResolution.message);
+      throw new TransferExchangeRateRequiredError(rateResolution.message);
     }
 
     const exchangeRate = rateResolution.rate;

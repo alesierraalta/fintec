@@ -24,6 +24,7 @@ import { toMinorUnits } from '@/lib/money';
 import { useBCVRates } from '@/hooks/use-bcv-rates';
 import { useBinanceRates } from '@/hooks/use-binance-rates';
 import { useAppStore } from '@/lib/store';
+import { resolveActiveUsdVesRate } from '@/lib/rates';
 import {
   calculateExchangeRateFromAmounts,
   calculateReceivedTargetAmount,
@@ -99,10 +100,14 @@ export function DesktopTransfer() {
   const ratesEnabled = Boolean(fromForPolicy && toForPolicy && !isSameCurrency);
   const bcvRates = useBCVRates({ enabled: ratesEnabled });
   const { rates: binanceRates } = useBinanceRates({ enabled: ratesEnabled });
-  const activeUsdVes =
-    selectedRateSource === 'binance'
-      ? (binanceRates?.usd_ves ?? binanceRates?.sell_rate?.avg ?? 0)
-      : bcvRates.usd || 0;
+  // Undefined when the selected source has no usable rate: a missing rate must
+  // never be shown or applied as if it were a real 0.
+  const activeUsdVes = resolveActiveUsdVesRate({
+    source: selectedRateSource,
+    bcvUsd: bcvRates.usd,
+    binanceUsdVes: binanceRates?.usd_ves,
+    binanceSellAvg: binanceRates?.sell_rate?.avg,
+  });
 
   useEffect(() => {
     if (!searchParams) return;
@@ -369,22 +374,6 @@ export function DesktopTransfer() {
     setTransferData((prev) => ({ ...prev, toAccountId: '' }));
   };
 
-  const handleRateSelected = (rate: number, source: string) => {
-    setTransferData((prev) => ({
-      ...prev,
-      exchangeRate: rate,
-      rateSource: source,
-    }));
-  };
-
-  const handleManualRate = (rate: number) => {
-    setTransferData((prev) => ({
-      ...prev,
-      exchangeRate: rate,
-      rateSource: 'Manual',
-    }));
-  };
-
   // Auto-apply rate logic
   useEffect(() => {
     const from = getFromAccount();
@@ -426,14 +415,14 @@ export function DesktopTransfer() {
     }
 
     // Determine the base rate to use
-    let baseRate = activeUsdVes;
+    let baseRate: number | undefined = activeUsdVes;
     if (transferData.rateSource === 'BCV') baseRate = bcvRates.usd;
     else if (transferData.rateSource === 'Euro') baseRate = bcvRates.eur;
     else if (transferData.rateSource === 'Binance')
-      baseRate = binanceRates?.usd_ves || 0;
+      baseRate = binanceRates?.usd_ves;
 
-    // If we have a baseRate, apply it with correct direction
-    if (baseRate > 0) {
+    // Only a real rate is applied; a missing one leaves the form without one.
+    if (baseRate !== undefined && baseRate > 0) {
       let finalRate = baseRate;
       if (from.currencyCode === 'VES' && to.currencyCode === 'USD') {
         finalRate = 1 / baseRate;
@@ -526,12 +515,12 @@ export function DesktopTransfer() {
     getToAccount,
   ]);
 
-  const getPreviewTargetAmount = () => {
+  const getPreviewTargetAmount = (): number | undefined => {
     const from = getFromAccount();
     const to = getToAccount();
 
     if (!from || !to) {
-      return 0;
+      return undefined;
     }
 
     if (isSameCurrencyTransfer(from.currencyCode, to.currencyCode)) {
@@ -542,17 +531,19 @@ export function DesktopTransfer() {
       exchangeMode === 'auto' &&
       isExchangeableTransferPair(from.currencyCode, to.currencyCode)
     ) {
-      return targetAmount;
+      // Auto mode knows the received amount only once the pair produced a rate.
+      // Returning 0 otherwise advertises a received amount that is not real.
+      const autoAmountIsKnown =
+        isPositiveExchangeRate(transferData.exchangeRate) && targetAmount > 0;
+      return autoAmountIsKnown ? targetAmount : undefined;
     }
 
-    return (
-      calculateReceivedTargetAmount({
-        amountMajor: transferData.amount,
-        fromCurrency: from.currencyCode,
-        toCurrency: to.currencyCode,
-        exchangeRate: transferData.exchangeRate,
-      }) ?? 0
-    );
+    return calculateReceivedTargetAmount({
+      amountMajor: transferData.amount,
+      fromCurrency: from.currencyCode,
+      toCurrency: to.currencyCode,
+      exchangeRate: transferData.exchangeRate,
+    });
   };
 
   const isFormValid = () => {
@@ -1304,7 +1295,10 @@ export function DesktopTransfer() {
                         <div className="font-semibold">{option.label}</div>
                         {option.id !== 'Custom' && (
                           <div className="text-sm opacity-80">
-                            {option.value.toFixed(2)}
+                            {/* Unknown rates are not a number the user can trust. */}
+                            {isPositiveExchangeRate(option.value)
+                              ? option.value.toFixed(2)
+                              : '—'}
                           </div>
                         )}
                       </button>
@@ -1331,17 +1325,23 @@ export function DesktopTransfer() {
                               : ''
                           }
                           onChange={(e) => {
-                            const val = parseFloat(e.target.value);
-                            const from = getFromAccount();
-                            const to = getToAccount();
-
-                            if (!val) {
+                            const raw = e.target.value;
+                            // Clearing the field clears the source too: the rate
+                            // and its source must never disagree.
+                            if (raw.trim() === '') {
                               setTransferData((prev) => ({
                                 ...prev,
                                 exchangeRate: undefined,
+                                rateSource: undefined,
                               }));
                               return;
                             }
+                            const val = parseFloat(raw);
+                            // A typed 0 (or garbage) is not a clear: it is simply
+                            // not a usable rate, so keep the custom source as is.
+                            if (!Number.isFinite(val) || val <= 0) return;
+                            const from = getFromAccount();
+                            const to = getToAccount();
 
                             let finalRate = val;
                             if (
@@ -1441,13 +1441,19 @@ export function DesktopTransfer() {
                         {getToAccount()?.name}
                       </p>
                       <p className="amount-strong text-2xl font-black text-success-700 drop-shadow-sm dark:text-success-300">
-                        +
-                        {formatBalance(
-                          toMinorUnits(
-                            getPreviewTargetAmount(),
-                            getToAccount()?.currencyCode || 'VES'
-                          ),
-                          getToAccount()?.currencyCode || 'VES'
+                        {getPreviewTargetAmount() !== undefined ? (
+                          <>
+                            +
+                            {formatBalance(
+                              toMinorUnits(
+                                getPreviewTargetAmount()!,
+                                getToAccount()?.currencyCode || 'VES'
+                              ),
+                              getToAccount()?.currencyCode || 'VES'
+                            )}
+                          </>
+                        ) : (
+                          '—'
                         )}
                       </p>
                     </div>

@@ -105,12 +105,13 @@ export function calculateReceivedTargetAmount(input: {
   if (isSameCurrencyTransfer(fromCurrency, toCurrency)) return amountMajor;
   if (!isPositiveFinite(exchangeRate)) return undefined;
 
-  return calculateTargetAmountFromSource(
-    amountMajor,
-    fromCurrency,
-    toCurrency,
-    exchangeRate
-  );
+  // The rate is destination-major per source-major, so the conversion must
+  // happen in major units before rounding to the destination minor units.
+  // Multiplying the SOURCE minor units by that rate would be off by
+  // 10^(sourceDecimals - destinationDecimals). This mirrors what
+  // create_transfer persists: (amount_major * rate * 10^dest_decimals)::BIGINT.
+  const convertedMajor = amountMajor * exchangeRate;
+  return fromMinorUnits(toMinorUnits(convertedMajor, toCurrency), toCurrency);
 }
 
 export function calculateSourceAmountFromTarget(

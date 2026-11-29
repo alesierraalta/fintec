@@ -23,6 +23,7 @@ import { toMinorUnits } from '@/lib/money';
 import { useBCVRates } from '@/hooks/use-bcv-rates';
 import { useBinanceRates } from '@/hooks/use-binance-rates';
 import { useAppStore } from '@/lib/store';
+import { resolveActiveUsdVesRate } from '@/lib/rates';
 import {
   calculateExchangeRateFromAmounts,
   calculateReceivedTargetAmount,
@@ -98,10 +99,14 @@ export function MobileTransfer() {
   const ratesEnabled = Boolean(fromForPolicy && toForPolicy && !isSameCurrency);
   const bcvRates = useBCVRates({ enabled: ratesEnabled });
   const { rates: binanceRates } = useBinanceRates({ enabled: ratesEnabled });
-  const activeUsdVes =
-    selectedRateSource === 'binance'
-      ? (binanceRates?.usd_ves ?? binanceRates?.sell_rate?.avg ?? 0)
-      : bcvRates.usd || 0;
+  // Undefined when the selected source has no usable rate: a missing rate must
+  // never be shown or applied as if it were a real 0.
+  const activeUsdVes = resolveActiveUsdVesRate({
+    source: selectedRateSource,
+    bcvUsd: bcvRates.usd,
+    binanceUsdVes: binanceRates?.usd_ves,
+    binanceSellAvg: binanceRates?.sell_rate?.avg,
+  });
 
   useEffect(() => {
     if (!searchParams) return;
@@ -367,22 +372,6 @@ export function MobileTransfer() {
     setTransferData((prev) => ({ ...prev, toAccountId: '' }));
   };
 
-  const handleRateSelected = (rate: number, source: string) => {
-    setTransferData((prev) => ({
-      ...prev,
-      exchangeRate: rate,
-      rateSource: source,
-    }));
-  };
-
-  const handleManualRate = (rate: number) => {
-    setTransferData((prev) => ({
-      ...prev,
-      exchangeRate: rate,
-      rateSource: 'Manual',
-    }));
-  };
-
   // Auto-apply rate logic
   useEffect(() => {
     const from = getFromAccount();
@@ -424,14 +413,14 @@ export function MobileTransfer() {
     }
 
     // Determine the base rate to use
-    let baseRate = activeUsdVes;
+    let baseRate: number | undefined = activeUsdVes;
     if (transferData.rateSource === 'BCV') baseRate = bcvRates.usd;
     else if (transferData.rateSource === 'Euro') baseRate = bcvRates.eur;
     else if (transferData.rateSource === 'Binance')
-      baseRate = binanceRates?.usd_ves || 0;
+      baseRate = binanceRates?.usd_ves;
 
-    // If we have a baseRate, apply it with correct direction
-    if (baseRate > 0) {
+    // Only a real rate is applied; a missing one leaves the form without one.
+    if (baseRate !== undefined && baseRate > 0) {
       let finalRate = baseRate;
       if (from.currencyCode === 'VES' && to.currencyCode === 'USD') {
         finalRate = 1 / baseRate;
@@ -540,7 +529,12 @@ export function MobileTransfer() {
       exchangeMode === 'auto' &&
       isExchangeableTransferPair(from.currencyCode, to.currencyCode)
     ) {
-      return targetAmount;
+      // Auto mode knows the received amount only once the pair produced a rate.
+      // Returning targetAmount otherwise prints a fake "0,00" and suppresses
+      // the hint that asks for a rate.
+      const autoAmountIsKnown =
+        isPositiveExchangeRate(transferData.exchangeRate) && targetAmount > 0;
+      return autoAmountIsKnown ? targetAmount : undefined;
     }
 
     return calculateReceivedTargetAmount({
@@ -550,8 +544,6 @@ export function MobileTransfer() {
       exchangeRate: transferData.exchangeRate,
     });
   };
-
-  const getPreviewTargetAmount = () => getReceivedTargetAmount() ?? 0;
 
   const isFormValid = () => {
     const fromAccount = getFromAccount();
@@ -1269,7 +1261,10 @@ export function MobileTransfer() {
                       </div>
                       {option.id !== 'Custom' && (
                         <div className="text-xs opacity-80">
-                          {option.value.toFixed(2)}
+                          {/* Unknown rates are not a number the user can trust. */}
+                          {isPositiveExchangeRate(option.value)
+                            ? option.value.toFixed(2)
+                            : '—'}
                         </div>
                       )}
                     </button>
@@ -1293,14 +1288,21 @@ export function MobileTransfer() {
                             : ''
                         }
                         onChange={(e) => {
-                          const val = parseFloat(e.target.value);
-                          if (!val) {
+                          const raw = e.target.value;
+                          // Clearing the field clears the source too: the rate
+                          // and its source must never disagree.
+                          if (raw.trim() === '') {
                             setTransferData((prev) => ({
                               ...prev,
                               exchangeRate: undefined,
+                              rateSource: undefined,
                             }));
                             return;
                           }
+                          const val = parseFloat(raw);
+                          // A typed 0 (or garbage) is not a clear: it is simply
+                          // not a usable rate, so keep the custom source as is.
+                          if (!Number.isFinite(val) || val <= 0) return;
                           const from = getFromAccount();
                           const to = getToAccount();
                           let finalRate = val;
@@ -1391,13 +1393,19 @@ export function MobileTransfer() {
                   {getToAccount()?.name}
                 </p>
                 <p className="amount-positive text-xl font-black">
-                  +
-                  {formatBalance(
-                    toMinorUnits(
-                      getPreviewTargetAmount(),
-                      getToAccount()?.currencyCode || 'VES'
-                    ),
-                    getToAccount()?.currencyCode || 'VES'
+                  {getReceivedTargetAmount() !== undefined ? (
+                    <>
+                      +
+                      {formatBalance(
+                        toMinorUnits(
+                          getReceivedTargetAmount()!,
+                          getToAccount()?.currencyCode || 'VES'
+                        ),
+                        getToAccount()?.currencyCode || 'VES'
+                      )}
+                    </>
+                  ) : (
+                    '—'
                   )}
                 </p>
               </div>

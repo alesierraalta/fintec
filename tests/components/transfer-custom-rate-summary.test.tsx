@@ -62,47 +62,49 @@ async function selectUsdToVesPair() {
   fireEvent.click(screen.getAllByRole('button', { name: /Cuenta VES/i })[1]);
 }
 
+function stubTransferHarness() {
+  (useAuth as jest.Mock).mockReturnValue({
+    user: { id: 'user-1' },
+    loading: false,
+  });
+
+  (useRepository as jest.Mock).mockReturnValue({
+    accounts: {
+      findByUserId: jest.fn().mockResolvedValue([
+        {
+          id: 'acc-usd',
+          userId: 'user-1',
+          name: 'Cuenta USD',
+          currencyCode: 'USD',
+          balance: 500000,
+          active: true,
+        },
+        {
+          id: 'acc-ves',
+          userId: 'user-1',
+          name: 'Cuenta VES',
+          currencyCode: 'VES',
+          balance: 10000000,
+          active: true,
+        },
+      ]),
+    },
+  });
+
+  (useAppStore as unknown as jest.Mock).mockImplementation((selector: any) =>
+    selector({ selectedRateSource: 'bcv_usd' })
+  );
+  (useBCVRates as jest.Mock).mockReturnValue({ usd: 36.5, eur: 40 });
+  (useBinanceRates as jest.Mock).mockReturnValue({
+    rates: { usd_ves: 36.4 },
+  });
+}
+
 describe.each([
   ['MobileTransfer', MobileTransfer, 'Resumen de Transferencia'],
   ['DesktopTransfer', DesktopTransfer, 'Confirmar Transferencia'],
 ] as const)('%s exchange rate source', (_name, Component, surfaceLabel) => {
-  beforeEach(() => {
-    (useAuth as jest.Mock).mockReturnValue({
-      user: { id: 'user-1' },
-      loading: false,
-    });
-
-    (useRepository as jest.Mock).mockReturnValue({
-      accounts: {
-        findByUserId: jest.fn().mockResolvedValue([
-          {
-            id: 'acc-usd',
-            userId: 'user-1',
-            name: 'Cuenta USD',
-            currencyCode: 'USD',
-            balance: 500000,
-            active: true,
-          },
-          {
-            id: 'acc-ves',
-            userId: 'user-1',
-            name: 'Cuenta VES',
-            currencyCode: 'VES',
-            balance: 10000000,
-            active: true,
-          },
-        ]),
-      },
-    });
-
-    (useAppStore as unknown as jest.Mock).mockImplementation((selector: any) =>
-      selector({ selectedRateSource: 'bcv_usd' })
-    );
-    (useBCVRates as jest.Mock).mockReturnValue({ usd: 36.5, eur: 40 });
-    (useBinanceRates as jest.Mock).mockReturnValue({
-      rates: { usd_ves: 36.4 },
-    });
-  });
+  beforeEach(stubTransferHarness);
 
   it('keeps the summary visible and converts with the active rate when a scanned receipt has no rate', async () => {
     renderTransfer(Component);
@@ -144,5 +146,130 @@ describe.each([
       expect(screen.getByText(surfaceLabel)).toBeInTheDocument();
       expect(screen.getAllByRole('spinbutton')[1]).toHaveValue(365);
     });
+  });
+
+  it('shows no number for a rate source that has no usable rate', async () => {
+    (useBCVRates as jest.Mock).mockReturnValue({ usd: 0, eur: 0 });
+    (useBinanceRates as jest.Mock).mockReturnValue({ rates: { usd_ves: 0 } });
+
+    renderTransfer(Component);
+
+    await selectUsdToVesPair();
+
+    const globalPill = screen.getByRole('button', { name: /Global/ });
+    expect(globalPill).not.toHaveTextContent('0.00');
+    expect(globalPill).toHaveTextContent('—');
+    expect(
+      screen.getByRole('button', { name: /Binance/ })
+    ).not.toHaveTextContent('0.00');
+    expect(
+      screen.getByRole('button', { name: /BCV \(USD\)/ })
+    ).not.toHaveTextContent('0.00');
+  });
+
+  it('never advertises the active rate when its own source has none', async () => {
+    (useAppStore as unknown as jest.Mock).mockImplementation((selector: any) =>
+      selector({ selectedRateSource: 'binance' })
+    );
+    (useBinanceRates as jest.Mock).mockReturnValue({ rates: undefined });
+
+    renderTransfer(Component);
+
+    await selectUsdToVesPair();
+
+    const globalPill = screen.getByRole('button', { name: /Global/ });
+    expect(globalPill).toHaveTextContent('—');
+    expect(globalPill).not.toHaveTextContent('36.50');
+    expect(
+      screen.getByRole('button', { name: /BCV \(USD\)/ })
+    ).toHaveTextContent('36.50');
+  });
+
+  it('clears the rate source together with the custom rate', async () => {
+    renderTransfer(Component);
+
+    await selectUsdToVesPair();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Personalizada' }));
+    fireEvent.change(screen.getAllByRole('spinbutton')[0], {
+      target: { value: '10' },
+    });
+    fireEvent.change(screen.getAllByRole('spinbutton')[2], {
+      target: { value: '50' },
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('spinbutton')[1]).toHaveValue(500);
+    });
+
+    fireEvent.change(screen.getAllByRole('spinbutton')[2], {
+      target: { value: '' },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Global/ })).toHaveClass(
+        'border-primary-600'
+      );
+    });
+    expect(
+      screen.getByRole('button', { name: 'Personalizada' })
+    ).not.toHaveClass('border-primary-600');
+  });
+
+  it('does not read a typed zero as a cleared custom rate', async () => {
+    renderTransfer(Component);
+
+    await selectUsdToVesPair();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Personalizada' }));
+    fireEvent.change(screen.getAllByRole('spinbutton')[0], {
+      target: { value: '10' },
+    });
+    fireEvent.change(screen.getAllByRole('spinbutton')[2], {
+      target: { value: '50' },
+    });
+    await waitFor(() => {
+      expect(screen.getAllByRole('spinbutton')[1]).toHaveValue(500);
+    });
+
+    fireEvent.change(screen.getAllByRole('spinbutton')[2], {
+      target: { value: '0' },
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('spinbutton')[1]).toHaveValue(500);
+    });
+    expect(screen.getByRole('button', { name: 'Personalizada' })).toHaveClass(
+      'border-primary-600'
+    );
+  });
+});
+
+describe('MobileTransfer summary without an active rate', () => {
+  beforeEach(stubTransferHarness);
+
+  it('shows an unknown received amount, not zero, in auto mode', async () => {
+    (useBCVRates as jest.Mock).mockReturnValue({ usd: 0, eur: 0 });
+    (useBinanceRates as jest.Mock).mockReturnValue({ rates: { usd_ves: 0 } });
+
+    render(<MobileTransfer />);
+
+    await selectUsdToVesPair();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Auto tasa' }));
+    fireEvent.change(screen.getAllByRole('spinbutton')[0], {
+      target: { value: '9.99' },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Resumen de Transferencia')).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText('Monto recibido:').nextElementSibling
+    ).toHaveTextContent('—');
+    expect(
+      screen.getByText(/Elige o ingresa una tasa de cambio/)
+    ).toBeInTheDocument();
   });
 });

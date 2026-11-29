@@ -24,6 +24,18 @@ export type TransferExchangeRateResolution =
   | { ok: false; message: string };
 
 /**
+ * A transfer between different currencies was attempted without a usable rate.
+ * It carries a user-facing message so an HTTP adapter can answer 400 instead of
+ * turning the refusal into an opaque server error.
+ */
+export class TransferExchangeRateRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TransferExchangeRateRequiredError';
+  }
+}
+
+/**
  * Resolves the rate a transfer must be recorded with.
  *
  * A cross-currency transfer can never fall back to 1: it would record the source
