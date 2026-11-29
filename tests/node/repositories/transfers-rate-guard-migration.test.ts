@@ -41,7 +41,7 @@ describe('create_transfer exchange rate guard migration (S1a, T2)', () => {
         '  p_amount_major numeric,\n' +
         "  p_description text DEFAULT 'Transferencia'::text,\n" +
         '  p_date date DEFAULT CURRENT_DATE,\n' +
-        '  p_exchange_rate numeric DEFAULT 1.0,\n' +
+        '  p_exchange_rate numeric DEFAULT NULL,\n' +
         '  p_rate_source text DEFAULT NULL::text,\n' +
         '  p_note text DEFAULT NULL::text,\n' +
         '  p_commission_minor bigint DEFAULT NULL\n' +

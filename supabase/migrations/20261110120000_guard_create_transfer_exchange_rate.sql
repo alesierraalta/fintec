@@ -22,7 +22,7 @@ CREATE OR REPLACE FUNCTION public.create_transfer(
   p_amount_major numeric,
   p_description text DEFAULT 'Transferencia'::text,
   p_date date DEFAULT CURRENT_DATE,
-  p_exchange_rate numeric DEFAULT 1.0,
+  p_exchange_rate numeric DEFAULT NULL,
   p_rate_source text DEFAULT NULL::text,
   p_note text DEFAULT NULL::text,
   p_commission_minor bigint DEFAULT NULL
@@ -203,7 +203,7 @@ CREATE OR REPLACE FUNCTION public.create_transfer(
   p_amount_major numeric,
   p_description text DEFAULT 'Transferencia'::text,
   p_date date DEFAULT CURRENT_DATE,
-  p_exchange_rate numeric DEFAULT 1.0,
+  p_exchange_rate numeric DEFAULT NULL,
   p_rate_source text DEFAULT NULL::text,
   p_note text DEFAULT NULL::text
 ) RETURNS json
