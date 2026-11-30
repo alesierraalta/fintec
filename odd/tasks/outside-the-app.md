@@ -25,7 +25,7 @@ ledger. Milestone "FinTec fuera de la app" (#146-#152); branch `feat/outside-the
 | --- | ----- | ---------------- | -------------------------------------------------------------------------------------------------------- | ---- | --------- |
 | T1  | #146  | S1, S1a          | Personal access tokens: hashed `api_tokens`, scopes, issuance, revocation, bearer middleware, audit      | M    | 8381d20   |
 | T2  | #147  | S2b              | Idempotency keys for external writes, enforced by a unique index and replayed responses                  | M    | 2nd slice |
-| T3  | #148  | S1b, S4, S5      | `/api/v1` structured surface: accounts, balances, transaction queries, expense, transfer, rates, pending | L    | —         |
+| T3  | #148  | S1b, S4, S5      | `/api/v1` structured surface: accounts, balances, transaction queries, expense, transfer, rates, pending | L    | present   |
 | T4  | #149  | S1, S3, S4       | `fintec-mcp` server plus `fintec` CLI over the v1 surface, with approval above the autonomy threshold    | M    | —         |
 | T5  | #150  | S1, S2, S2a, S2c | Capture inbox: `captures` bucket, inbox table with source, upload to pending, confirmation screen        | L    | —         |
 | T6  | #151  | S2, S6           | Gmail channel: OAuth, label watcher, cron route, summary reply                                           | M    | —         |
