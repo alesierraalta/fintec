@@ -1,6 +1,7 @@
 import type { RequestContext } from '@/lib/cache/request-context';
 import { TransactionsRepository } from '@/repositories/contracts';
 import { logger } from '@/lib/utils/logger';
+import { resolveTransferExchangeRate } from '@/lib/transfers/transfer-policy';
 import {
   Transaction,
   TransactionType,
@@ -1524,11 +1525,6 @@ export class SupabaseTransactionsRepository implements TransactionsRepository {
     this.assertPositiveMinorAmount(fromTransaction.amountMinor);
     this.assertPositiveMinorAmount(toTransaction.amountMinor);
 
-    const exchangeRate = fromTransaction.exchangeRate ?? 1;
-    if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
-      throw new Error('exchangeRate must be a positive finite number');
-    }
-
     // Fetch both accounts' currencies to derive decimal places for
     // the R3-002 destination-amount validation.
     const { data: accounts, error: accountsErr } = await this.client
@@ -1545,6 +1541,16 @@ export class SupabaseTransactionsRepository implements TransactionsRepository {
 
     const srcCurrency = accountBy.get(fromTransaction.accountId)!;
     const destCurrency = accountBy.get(toTransaction.accountId)!;
+
+    const rateResolution = resolveTransferExchangeRate({
+      fromCurrency: srcCurrency,
+      toCurrency: destCurrency,
+      requestedRate: fromTransaction.exchangeRate,
+    });
+    if (!rateResolution.ok) {
+      throw new Error(rateResolution.message);
+    }
+    const exchangeRate = rateResolution.rate;
 
     const zeroDecimalSet = new Set(['JPY', 'CLP', 'COP']);
     const srcDecimals = zeroDecimalSet.has(srcCurrency) ? 0 : 2;

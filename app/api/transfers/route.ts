@@ -8,6 +8,7 @@ import { successResponse } from '@/lib/api-response';
 import { ValidationError } from '@/lib/errors/validation-error';
 import { AuthError } from '@/lib/errors/auth-error';
 import { NotFoundError } from '@/lib/errors/not-found-error';
+import { TransferExchangeRateRequiredError } from '@/lib/transfers/transfer-policy';
 
 async function getAuthenticatedUserId() {
   const supabase = await createClient();
@@ -106,12 +107,27 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     }
   }
 
+  // A cross-currency transfer must never be attempted without a rate: the
+  // repository refuses it with a typed error and the adapter answers 400
+  // instead of letting the refusal surface as an opaque 500.
   let commissionMinor: number | undefined;
-  const rawCommission = body.commissionMinor ?? body.commission ?? body.commissionMajor ?? body.feeMinor ?? body.comision ?? body.comisionMinor;
-  if (rawCommission !== undefined && rawCommission !== null && String(rawCommission).trim() !== '') {
+  const rawCommission =
+    body.commissionMinor ??
+    body.commission ??
+    body.commissionMajor ??
+    body.feeMinor ??
+    body.comision ??
+    body.comisionMinor;
+  if (
+    rawCommission !== undefined &&
+    rawCommission !== null &&
+    String(rawCommission).trim() !== ''
+  ) {
     const parsed = Number(rawCommission);
     if (!Number.isFinite(parsed) || parsed < 0) {
-      throw new ValidationError('commission must be a non-negative finite number');
+      throw new ValidationError(
+        'commission must be a non-negative finite number'
+      );
     }
     // Convert to minor using 2 decimals (source currency unknown here, use 2 as default; repo will revalidate with exact currency)
     // Keep raw minor if already integer minor? Heuristic: if value is integer and already minor-like, keep? But we treat as major.
@@ -126,7 +142,11 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     }
     commissionMinor = asMinor;
     // If body already provided commissionMinor as integer minor directly, prefer that exact value
-    if (body.commissionMinor !== undefined && Number.isSafeInteger(body.commissionMinor) && body.commissionMinor >= 0) {
+    if (
+      body.commissionMinor !== undefined &&
+      Number.isSafeInteger(body.commissionMinor) &&
+      body.commissionMinor >= 0
+    ) {
       commissionMinor = body.commissionMinor;
     }
   }
@@ -136,18 +156,25 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     supabase,
     requestContext,
   });
-  const created = await repository.create(userId, {
-    fromAccountId: body.fromAccountId,
-    toAccountId: body.toAccountId,
-    amountMajor,
-    description: body.description,
-    date: body.date,
-    exchangeRate: body.exchangeRate,
-    rateSource: body.rateSource || null,
-    commissionMinor,
-  });
+  try {
+    const created = await repository.create(userId, {
+      fromAccountId: body.fromAccountId,
+      toAccountId: body.toAccountId,
+      amountMajor,
+      description: body.description,
+      date: body.date,
+      exchangeRate: body.exchangeRate,
+      rateSource: body.rateSource || null,
+      commissionMinor,
+    });
 
-  return NextResponse.json(successResponse(created), { status: 201 });
+    return NextResponse.json(successResponse(created), { status: 201 });
+  } catch (error) {
+    if (error instanceof TransferExchangeRateRequiredError) {
+      throw new ValidationError(error.message);
+    }
+    throw error;
+  }
 });
 
 export const DELETE = withErrorHandling(async (request: NextRequest) => {
