@@ -21,15 +21,15 @@ ledger. Milestone "FinTec fuera de la app" (#146-#152); branch `feat/outside-the
 
 ## Tasks
 
-| ID  | Issue | Specs            | Deliverable                                                                                              | Size | Commit    |
-| --- | ----- | ---------------- | -------------------------------------------------------------------------------------------------------- | ---- | --------- |
-| T1  | #146  | S1, S1a          | Personal access tokens: hashed `api_tokens`, scopes, issuance, revocation, bearer middleware, audit      | M    | 8381d20   |
-| T2  | #147  | S2b              | Idempotency keys for external writes, enforced by a unique index and replayed responses                  | M    | 2nd slice |
-| T3  | #148  | S1b, S4, S5      | `/api/v1` structured surface: accounts, balances, transaction queries, expense, transfer, rates, pending | L    | present   |
-| T4  | #149  | S1, S3, S4       | `fintec-mcp` server plus `fintec` CLI over the v1 surface, with approval above the autonomy threshold    | M    | —         |
-| T5  | #150  | S1, S2, S2a, S2c | Capture inbox: `captures` bucket, inbox table with source, upload to pending, confirmation screen        | L    | —         |
-| T6  | #151  | S2, S6           | Gmail channel: OAuth, label watcher, cron route, summary reply                                           | M    | —         |
-| T7  | #152  | S6, S7           | Phone share target into the inbox                                                                        | S    | —         |
+| ID  | Issue | Specs            | Deliverable                                                                                              | Size | Commit  |
+| --- | ----- | ---------------- | -------------------------------------------------------------------------------------------------------- | ---- | ------- |
+| T1  | #146  | S1, S1a          | Personal access tokens: hashed `api_tokens`, scopes, issuance, revocation, bearer middleware, audit      | M    | 8381d20 |
+| T2  | #147  | S2b              | Idempotency keys for external writes, enforced by a unique index and replayed responses                  | M    | 84ec849 |
+| T3  | #148  | S1b, S4, S5      | `/api/v1` structured surface: accounts, balances, transaction queries, expense, transfer, rates, pending | L    | 7e014f7 |
+| T4  | #149  | S1, S3, S4       | `fintec-mcp` server plus `fintec` CLI over the v1 surface, with approval above the autonomy threshold    | M    | 5de25e0 |
+| T5  | #150  | S1, S2, S2a, S2c | Capture inbox: `captures` bucket, inbox table with source, upload to pending, confirmation screen        | L    | e0851df |
+| T6  | #151  | S2, S6           | Gmail channel: OAuth, label watcher, cron route, summary reply                                           | M    | e457caa |
+| T7  | #152  | S6, S7           | Phone share target into the inbox                                                                        | S    | 2f6f0e3 |
 
 ## Log
 
@@ -39,3 +39,4 @@ ledger. Milestone "FinTec fuera de la app" (#146-#152); branch `feat/outside-the
 - L4 Decision: one milestone, seven issues, deliverable-sized; the surface and the inbox are L and split only if they exceed one work unit. No `status:approved` label applied.
 - L5 Decision: external writes never bypass confirmation. `settle_pending_expense` requires `auth.uid()`, so settling stays a user action in the app even when the capture arrived from Gmail or the terminal.
 - L6 T1 design (approved route A): the token resolves to a `user_id` plus scopes and the request then runs through the repository layer with an explicit `user_id`, never through a browser session. The token lookup uses the service client from `lib/api/tokens/**`, which the RLS guardrail allows because it only constrains `app/api/**`; every query keeps an explicit `user_id` filter and the financial RPCs keep their own `auth.uid()` guards. Tokens are `ftk_` + 32 random bytes, stored as SHA-256 hex, shown once, revoked by timestamp (no delete), with scopes `read|write|capture`. T1 also ships `GET /api/v1/accounts` so the acceptance test is a real external read.
+- L11 Delivery: seven slices on `feat/outside-the-app` (T1 8381d20, T2 84ec849, T3 7e014f7 + reconciliation 8686a31, T4 5de25e0, T5 e0851df, T6 e457caa, T7 2f6f0e3). The manifest link added in `app/layout.tsx` is what makes the phone share target discoverable.
