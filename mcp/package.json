@@ -1,0 +1,28 @@
+{
+  "name": "fintec-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FinTec MCP server and fintec CLI over the /api/v1 surface",
+  "license": "UNLICENSED",
+  "main": "dist/index.js",
+  "bin": {
+    "fintec": "bin/fintec.js",
+    "fintec-mcp": "bin/fintec-mcp.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node bin/fintec-mcp.js",
+    "fintec": "node bin/fintec.js"
+  },
+  "engines": {
+    "node": ">=20.x"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  }
+}

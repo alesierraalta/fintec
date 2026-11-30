@@ -16,6 +16,9 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
+  // The share target lives in this manifest: without the link the phone never
+  // fetches it and "share to FinTec" does not exist.
+  manifest: '/manifest.json',
   metadataBase: new URL(
     process.env.NEXT_PUBLIC_APP_URL || 'https://fintec.vercel.app'
   ),
@@ -58,7 +61,10 @@ export default async function RootLayout({
         <AppNavigationProvider>
           <NativeBackNavigation>
             <RouteAwareProviders isAdmin={isAdmin}>
-              <div id="root" className="h-dynamic-screen w-full overflow-x-hidden">
+              <div
+                id="root"
+                className="h-dynamic-screen w-full overflow-x-hidden"
+              >
                 {children}
               </div>
             </RouteAwareProviders>

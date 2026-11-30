@@ -11,6 +11,21 @@
   "lang": "es",
   "dir": "ltr",
   "categories": ["finance", "productivity", "utilities"],
+  "share_target": {
+    "action": "/share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "files": [
+        {
+          "name": "files",
+          "accept": ["image/*", "audio/*"]
+        }
+      ]
+    }
+  },
   "icons": [
     {
       "src": "/favicon.ico",
