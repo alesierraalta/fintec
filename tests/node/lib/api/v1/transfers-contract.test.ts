@@ -79,7 +79,11 @@ describe('resolveTransferExchangeRate', () => {
           toCurrency: 'VES',
           exchangeRate: exchangeRate as number,
         })
-      ).toThrow('exchangeRate must be a positive finite number');
+      ).toThrow(
+        exchangeRate === null
+          ? 'An exchange rate is required between USD and VES'
+          : 'exchangeRate must be a positive finite number'
+      );
     }
   );
 });

@@ -1,5 +1,6 @@
 import type { CreateTransferResult } from '@/repositories/contracts';
 import { ValidationError } from '@/lib/errors/validation-error';
+import { resolveTransferExchangeRate as resolvePolicyExchangeRate } from '@/lib/transfers/transfer-policy';
 import { fromMinorUnits, toMinorUnits } from '@/lib/money';
 import { getTargetMinorForTransfer } from '@/lib/transfers/transfer-policy';
 
@@ -134,14 +135,16 @@ export function resolveTransferExchangeRate(input: {
   toCurrency: string;
   exchangeRate?: number;
 }): ResolvedTransferRate {
-  const sameCurrency = input.fromCurrency === input.toCurrency;
+  // One rule lives in lib/transfers/transfer-policy.ts and both the app tab and
+  // this surface consult it, so the two can never disagree about a 1:1 fallback.
+  const resolution = resolvePolicyExchangeRate({
+    fromCurrency: input.fromCurrency,
+    toCurrency: input.toCurrency,
+    requestedRate: input.exchangeRate,
+  });
 
-  if (sameCurrency) {
-    return { rate: 1, sameCurrency: true, rateSource: null };
-  }
-
-  if (!isPositiveFiniteNumber(input.exchangeRate)) {
-    throw new ValidationError('exchangeRate must be a positive finite number', {
+  if (!resolution.ok) {
+    throw new ValidationError(resolution.message, {
       field: 'exchangeRate',
       fromCurrency: input.fromCurrency,
       toCurrency: input.toCurrency,
@@ -149,10 +152,12 @@ export function resolveTransferExchangeRate(input: {
     });
   }
 
+  const sameCurrency = input.fromCurrency === input.toCurrency;
+
   return {
-    rate: input.exchangeRate,
-    sameCurrency: false,
-    rateSource: 'client',
+    rate: resolution.rate,
+    sameCurrency,
+    rateSource: sameCurrency ? null : 'client',
   };
 }
 
