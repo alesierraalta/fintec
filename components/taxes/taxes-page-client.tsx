@@ -4,15 +4,18 @@
 // fiscal year, plus an IGTF estimate. All money comes from stored minor units;
 // every number rendered here is a sum or a rate applied to that sum.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Percent, Receipt } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/hooks/use-auth';
 import { useRepository } from '@/providers/repository-provider';
 import type { AppRepository } from '@/repositories/contracts';
 import {
+  CategoryKind,
   TransactionType,
   type Account,
+  type Category,
+  type ExchangeRate,
   type Transaction,
   type TransactionFilters,
 } from '@/types';
@@ -37,12 +40,26 @@ import {
   isForeignCurrencyAccount,
   resolveIgtfAccountSelection,
 } from '@/lib/taxes/igtf';
-import { fetchTaxSettings, saveIgtfAccountIds } from '@/lib/taxes/tax-settings';
+import {
+  buildVesRateResolver,
+  calculateIslr,
+  convertIncomesToVesMinor,
+  defaultIslrSettings,
+  normalizeIslrSettings,
+  selectIncludedIncomes,
+  type IslrSettings,
+} from '@/lib/taxes/islr';
+import { IslrCalculator } from '@/components/taxes/islr-calculator';
+import {
+  fetchTaxSettings,
+  saveIgtfAccountIds,
+  saveIslrSettings,
+} from '@/lib/taxes/tax-settings';
 
 /** PostgREST caps a response at `max_rows` (1000 in supabase/config.toml). */
 const PAGE_SIZE = 1000;
 
-async function fetchAllExpenses(
+async function fetchAllTransactions(
   repository: AppRepository,
   filters: TransactionFilters
 ): Promise<Transaction[]> {
@@ -98,6 +115,7 @@ export function TaxesPageClient() {
 
   const [year, setYear] = useState(currentYear);
   const [taxCategories, setTaxCategories] = useState<TaxCategoryMatch[]>([]);
+  const [allCategories, setAllCategories] = useState<Category[]>([]);
   const [chargeTransactions, setChargeTransactions] = useState<Transaction[]>(
     []
   );
@@ -108,10 +126,20 @@ export function TaxesPageClient() {
   const [yearPayments, setYearPayments] = useState<Transaction[]>([]);
   const [loadingPayments, setLoadingPayments] = useState(false);
 
+  const [yearIncomes, setYearIncomes] = useState<Transaction[]>([]);
+  const [vesRates, setVesRates] = useState<ExchangeRate[]>([]);
+  const [loadingIslr, setLoadingIslr] = useState(true);
+  const [islrError, setIslrError] = useState<string | null>(null);
+
   const [savedAccountIds, setSavedAccountIds] = useState<string[] | null>(null);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [savingSelection, setSavingSelection] = useState(false);
+
+  const [islrSettings, setIslrSettings] =
+    useState<IslrSettings>(defaultIslrSettings);
+  /** Ordering guard for the ISLR writes; see `updateIslrSettings`. */
+  const islrSaveChain = useRef<Promise<unknown>>(Promise.resolve());
 
   const loadCharges = useCallback(async () => {
     if (!userId) return;
@@ -125,6 +153,7 @@ export function TaxesPageClient() {
       ]);
       const matches = findTaxCategories(allCategories);
       setTaxCategories(matches);
+      setAllCategories(allCategories);
       setForeignAccounts(
         allAccounts.filter((a) => isForeignCurrencyAccount(a))
       );
@@ -132,7 +161,7 @@ export function TaxesPageClient() {
       setChargeTransactions(
         matches.length === 0
           ? []
-          : await fetchAllExpenses(repository, {
+          : await fetchAllTransactions(repository, {
               types: [TransactionType.EXPENSE],
               categoryIds: matches.map((match) => match.categoryId),
             })
@@ -160,7 +189,7 @@ export function TaxesPageClient() {
       setYearPayments([]);
       try {
         setYearPayments(
-          await fetchAllExpenses(repository, {
+          await fetchAllTransactions(repository, {
             types: [TransactionType.EXPENSE],
             accountIds: foreignAccounts.map((account) => account.id),
             ...fiscalYearRange(fiscalYear),
@@ -179,6 +208,62 @@ export function TaxesPageClient() {
     void loadPayments(year);
   }, [loadPayments, year]);
 
+  /**
+   * The ISLR estimate needs the year's incomes and the rate of each one. The
+   * rates are a separate read: without them the list of incomes is still
+   * useful, so a failing rate read is disclosed instead of hiding the incomes.
+   */
+  const loadIslrInputs = useCallback(
+    async (fiscalYear: number) => {
+      if (!userId) return;
+
+      setLoadingIslr(true);
+      setIslrError(null);
+      const range = fiscalYearRange(fiscalYear);
+
+      try {
+        const [incomes, rates] = await Promise.all([
+          fetchAllTransactions(repository, {
+            types: [TransactionType.INCOME],
+            ...range,
+          }),
+          Promise.resolve()
+            .then(() =>
+              repository.exchangeRates.findByDateRange(
+                range.dateFrom,
+                range.dateTo
+              )
+            )
+            .then((rows) => ({ rows, ok: true }))
+            .catch(() => ({ rows: [] as ExchangeRate[], ok: false })),
+        ]);
+
+        // The repository already filters by type; re-checking keeps a stored
+        // row that claims another type from being counted as income.
+        setYearIncomes(
+          incomes.filter((row) => row.type === TransactionType.INCOME)
+        );
+        setVesRates(rates.rows);
+        if (!rates.ok) {
+          setIslrError(
+            'No pudimos cargar las tasas del año; los ingresos en divisas no se pueden convertir a bolívares.'
+          );
+        }
+      } catch {
+        setYearIncomes([]);
+        setVesRates([]);
+        setIslrError('No se pudieron cargar tus ingresos del año.');
+      } finally {
+        setLoadingIslr(false);
+      }
+    },
+    [repository, userId]
+  );
+
+  useEffect(() => {
+    void loadIslrInputs(year);
+  }, [loadIslrInputs, year]);
+
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
@@ -187,6 +272,7 @@ export function TaxesPageClient() {
       .then((settings) => {
         if (cancelled) return;
         setSavedAccountIds(settings.igtfAccountIds);
+        setIslrSettings(normalizeIslrSettings(settings.islr));
         setSettingsError(null);
       })
       .catch(() => {
@@ -214,6 +300,64 @@ export function TaxesPageClient() {
         savedAccountIds,
       }),
     [foreignAccounts, savedAccountIds]
+  );
+
+  const incomeCategories = useMemo(
+    () =>
+      allCategories.filter((category) => category.kind === CategoryKind.INCOME),
+    [allCategories]
+  );
+
+  const selectedIncomes = useMemo(
+    () => selectIncludedIncomes(yearIncomes, islrSettings),
+    [yearIncomes, islrSettings]
+  );
+
+  const resolveVesRate = useMemo(
+    () => buildVesRateResolver(vesRates),
+    [vesRates]
+  );
+
+  const incomeConversion = useMemo(
+    () =>
+      convertIncomesToVesMinor({
+        incomes: selectedIncomes,
+        baseCurrencyCode,
+        resolveVesRate,
+      }),
+    [selectedIncomes, baseCurrencyCode, resolveVesRate]
+  );
+
+  const islrResult = useMemo(
+    () =>
+      calculateIslr({
+        incomeVesMinor: incomeConversion.totalVesMinor,
+        utValueMinor: islrSettings.utValueMinor,
+        deductionMode: islrSettings.deductionMode,
+        detailedDeductions: islrSettings.detailedDeductions,
+        familyLoads: islrSettings.familyLoads,
+      }),
+    [incomeConversion.totalVesMinor, islrSettings]
+  );
+
+  const updateIslrSettings = useCallback(
+    (next: IslrSettings) => {
+      setIslrSettings(next);
+      if (!userId) return;
+
+      // Every write carries the whole settings object, so one successful save
+      // repairs any earlier failure. Chaining keeps the writes in the order the
+      // user made them: two concurrent upserts could otherwise land inverted
+      // and persist an older choice.
+      const igtfAccountIds =
+        savedAccountIds === null ? selection.accountIds : null;
+      islrSaveChain.current = islrSaveChain.current
+        .then(() => saveIslrSettings(userId, next, igtfAccountIds))
+        .catch(() => {
+          toast.error('No se pudo guardar tu configuración de ISLR');
+        });
+    },
+    [savedAccountIds, selection.accountIds, userId]
   );
 
   const summary = useMemo(
@@ -300,7 +444,8 @@ export function TaxesPageClient() {
             Impuestos
           </h1>
           <p className="mt-1 font-light text-muted-foreground">
-            Lo que el banco y el Estado ya te cobraron, y una estimación de IGTF
+            Lo que el banco y el Estado ya te cobraron, y una estimación de tus
+            impuestos
           </p>
         </div>
 
@@ -626,6 +771,20 @@ export function TaxesPageClient() {
           sustituye tu declaración ni la asesoría de un contador.
         </p>
       </section>
+
+      <IslrCalculator
+        year={year}
+        incomes={yearIncomes}
+        incomeCategories={incomeCategories}
+        settings={islrSettings}
+        conversion={incomeConversion}
+        result={islrResult}
+        baseCurrencyCode={baseCurrencyCode}
+        loading={loadingIslr}
+        loadError={islrError}
+        settingsReady={settingsLoaded}
+        onChange={updateIslrSettings}
+      />
     </div>
   );
 }

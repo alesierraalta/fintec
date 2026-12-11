@@ -72,6 +72,13 @@ describe('TaxesPageClient transaction pagination', () => {
     await waitFor(() => {
       expect(screen.getByText(`${total} cargos en USD`)).toBeInTheDocument();
     });
-    expect(transactions.findByFilters).toHaveBeenCalledTimes(51);
+    // The ISLR calculator pages the year's incomes through the same query, so
+    // count the pages that carried the charge filter: the invariant under test
+    // is that the charge fetch never stops at the 50-page cap.
+    const chargePageCalls = transactions.findByFilters.mock.calls.filter(
+      ([filters]) =>
+        (filters as { types?: string[] }).types?.includes('EXPENSE')
+    );
+    expect(chargePageCalls).toHaveLength(51);
   });
 });

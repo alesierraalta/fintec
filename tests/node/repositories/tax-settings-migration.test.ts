@@ -17,8 +17,23 @@ const MIGRATION_PATH = join(
   'supabase/migrations/20261211130000_tax_settings.sql'
 );
 
+/**
+ * The ISLR calculator (#161) extends the same owner-scoped row with its own
+ * settings: the UT value, the desgravamen mode and items, the family loads and
+ * the excluded incomes. It must add columns only — the owner-only policies of
+ * the sibling migration are what keep those columns private.
+ */
+const ISLR_MIGRATION_PATH = join(
+  process.cwd(),
+  'supabase/migrations/20261212120000_tax_settings_islr.sql'
+);
+
 function readMigration(): string {
   return readFileSync(MIGRATION_PATH, 'utf8');
+}
+
+function readIslrMigration(): string {
+  return readFileSync(ISLR_MIGRATION_PATH, 'utf8');
 }
 
 interface PolicyBlock {
@@ -107,5 +122,56 @@ describe('tax settings migration', () => {
 
     expect(predicates.length).toBeGreaterThanOrEqual(4);
     expect([...new Set(predicates)]).toEqual(['auth.uid() = user_id']);
+  });
+});
+
+describe('tax settings ISLR migration', () => {
+  it('adds the ISLR calculator settings to the owner-scoped row', () => {
+    const migration = readIslrMigration();
+
+    expect(migration).toContain('ALTER TABLE public.tax_settings');
+    expect(migration).toMatch(
+      /ADD COLUMN IF NOT EXISTS islr_ut_value_minor bigint NOT NULL DEFAULT 4300/
+    );
+    expect(migration).toMatch(
+      /ADD COLUMN IF NOT EXISTS islr_deduction_mode text NOT NULL DEFAULT 'unico'/
+    );
+    expect(migration).toMatch(
+      /ADD COLUMN IF NOT EXISTS islr_detailed_deductions jsonb NOT NULL DEFAULT '\{\}'::jsonb/
+    );
+    expect(migration).toMatch(
+      /ADD COLUMN IF NOT EXISTS islr_family_loads smallint NOT NULL DEFAULT 0/
+    );
+    expect(migration).toMatch(
+      /ADD COLUMN IF NOT EXISTS islr_excluded_income_ids uuid\[\] NOT NULL DEFAULT '\{\}'::uuid\[\]/
+    );
+    expect(migration).toMatch(
+      /ADD COLUMN IF NOT EXISTS islr_excluded_income_category_ids uuid\[\] NOT NULL DEFAULT '\{\}'::uuid\[\]/
+    );
+  });
+
+  it('rejects a deduction mode the calculator cannot read', () => {
+    expect(readIslrMigration()).toContain(
+      "CHECK (islr_deduction_mode IN ('unico', 'detallado'))"
+    );
+  });
+
+  it('rejects invalid family loads and a non-positive UT value', () => {
+    const migration = readIslrMigration();
+
+    expect(migration).toContain('CHECK (islr_family_loads >= 0)');
+    expect(migration).toContain('CHECK (islr_ut_value_minor > 0)');
+  });
+
+  it('creates no policy: the columns inherit owner-only access', () => {
+    const islrMigration = readIslrMigration();
+
+    // A new policy here could widen access beyond the row owner; the sibling
+    // migration already grants exactly the owner SELECT/INSERT/UPDATE.
+    expect(islrMigration).not.toMatch(/CREATE POLICY/i);
+    expect(islrMigration).not.toMatch(/FOR\s+(SELECT|INSERT|UPDATE|DELETE)/i);
+    expect(readMigration()).toMatch(
+      /ALTER TABLE public\.tax_settings ENABLE ROW LEVEL SECURITY/
+    );
   });
 });
