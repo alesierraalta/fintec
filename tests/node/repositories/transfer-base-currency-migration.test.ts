@@ -186,16 +186,72 @@ describe('create_transfer base-currency value migration (#159 S1–S3)', () => {
     expect(migration).toContain(returnBlock);
   });
 
+  it('S2 capacity: widens transactions.exchange_rate before the function and the backfill write it', () => {
+    const widenIndex = migration.indexOf(
+      'ALTER TABLE public.transactions\n  ALTER COLUMN exchange_rate TYPE numeric(20,8);'
+    );
+    expect(widenIndex).toBeGreaterThan(-1);
+    // Wide enough that a strong base-currency rate cannot overflow.
+    expect(migration).toContain('numeric(20,8)');
+    // Before anything that writes the rate.
+    expect(widenIndex).toBeLessThan(
+      migration.indexOf('CREATE OR REPLACE FUNCTION public.create_transfer(')
+    );
+    expect(widenIndex).toBeLessThan(
+      migration.indexOf(
+        'CREATE OR REPLACE FUNCTION public.backfill_transfer_base_currency()'
+      )
+    );
+  });
+
+  it('S3: exposes the backfill as a service-role-only function that returns the legs fixed', () => {
+    expect(migration).toContain(
+      'CREATE OR REPLACE FUNCTION public.backfill_transfer_base_currency()\n' +
+        'RETURNS bigint\n' +
+        'LANGUAGE plpgsql SECURITY DEFINER\n' +
+        "SET search_path TO 'public'"
+    );
+
+    expect(migration).toContain(
+      'ALTER FUNCTION public.backfill_transfer_base_currency() OWNER TO postgres;'
+    );
+    expect(migration).toContain(
+      'REVOKE ALL ON FUNCTION public.backfill_transfer_base_currency() FROM PUBLIC;'
+    );
+    expect(migration).toContain(
+      'REVOKE ALL ON FUNCTION public.backfill_transfer_base_currency() FROM anon;'
+    );
+    expect(migration).toContain(
+      'REVOKE ALL ON FUNCTION public.backfill_transfer_base_currency() FROM authenticated;'
+    );
+    expect(migration).toContain(
+      'GRANT EXECUTE ON FUNCTION public.backfill_transfer_base_currency() TO service_role;'
+    );
+    // Never granted to a user-facing role.
+    expect(migration).not.toContain(
+      'GRANT EXECUTE ON FUNCTION public.backfill_transfer_base_currency() TO authenticated;'
+    );
+
+    // Called exactly once, from the migration itself.
+    expect(migration).toContain(
+      'SELECT public.backfill_transfer_base_currency();'
+    );
+    const calls = migration.match(
+      /SELECT public\.backfill_transfer_base_currency\(\);/g
+    );
+    expect(calls).toHaveLength(1);
+  });
+
   it('S3: backfills only cross-currency transfer pairs, from their own legs', () => {
     const backfill = backfillBlock(migration);
 
     // Only real transfer legs of pairs whose currencies differ.
     expect(backfill).toContain('FROM public.transfers t');
     expect(backfill).toContain(
-      "    ON f.id = t.from_transaction_id AND f.type = 'TRANSFER_OUT'"
+      "      ON f.id = t.from_transaction_id AND f.type = 'TRANSFER_OUT'"
     );
     expect(backfill).toContain(
-      "    ON ti.id = t.to_transaction_id AND ti.type = 'TRANSFER_IN'"
+      "      ON ti.id = t.to_transaction_id AND ti.type = 'TRANSFER_IN'"
     );
     expect(backfill).toContain('WHERE f.currency_code <> ti.currency_code');
     // Never divides by an empty leg amount.
@@ -207,7 +263,8 @@ describe('create_transfer base-currency value migration (#159 S1–S3)', () => {
     const backfill = backfillBlock(migration);
 
     expect(backfill).toContain(
-      'SET amount_base_minor = l.base_minor,\n    exchange_rate = l.stored_rate'
+      '    SET amount_base_minor = l.base_minor,\n' +
+        '        exchange_rate = l.stored_rate'
     );
     // The whole backfill never writes accounts (balances stay untouched).
     expect(backfill).not.toMatch(/UPDATE\s+public\.accounts/i);
@@ -224,11 +281,16 @@ describe('create_transfer base-currency value migration (#159 S1–S3)', () => {
 
     // ...and every already-correct row is skipped.
     expect(backfill).toContain(
-      'WHERE tx.id = l.txn_id\n' +
-        '  AND (\n' +
-        '    tx.amount_base_minor IS DISTINCT FROM l.base_minor\n' +
-        '    OR tx.exchange_rate IS DISTINCT FROM l.stored_rate\n' +
-        '  );'
+      '    WHERE tx.id = l.txn_id\n' +
+        '      AND (\n' +
+        '        tx.amount_base_minor IS DISTINCT FROM l.base_minor\n' +
+        '        OR tx.exchange_rate IS DISTINCT FROM l.stored_rate\n' +
+        '      )\n' +
+        '    RETURNING tx.id'
+    );
+    // The returned count comes from the rows the guarded UPDATE really changed.
+    expect(backfill).toContain(
+      'SELECT count(*) INTO v_updated FROM fixed;\n\n  RETURN v_updated;'
     );
   });
 });

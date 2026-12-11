@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServiceRoleClient } from './support/auth-client';
 
@@ -239,6 +240,82 @@ async function createTransfer(
   return transferId as string;
 }
 
+async function runBackfill(client: SupabaseClient): Promise<number> {
+  const { data, error } = await client.rpc('backfill_transfer_base_currency');
+  if (error) {
+    throw new Error(`backfill_transfer_base_currency failed: ${error.message}`);
+  }
+  return Number(data);
+}
+
+interface CorruptLeg {
+  accountId: string;
+  type: 'TRANSFER_OUT' | 'TRANSFER_IN';
+  currencyCode: string;
+  amountMinor: number;
+  amountBaseMinor: number;
+  exchangeRate: number;
+}
+
+/**
+ * Writes one transfer pair exactly as pre-#159 code left it in production: the
+ * legs carry their own amount as base value and the pair rate as exchange rate.
+ */
+async function insertTransferPair(
+  client: SupabaseClient,
+  legs: [CorruptLeg, CorruptLeg],
+  description: string
+): Promise<string> {
+  const transferId = randomUUID();
+  const legIds = [randomUUID(), randomUUID()];
+
+  const { error: insertError } = await client.from('transactions').insert(
+    legs.map((leg, index) => ({
+      id: legIds[index],
+      transfer_id: transferId,
+      account_id: leg.accountId,
+      type: leg.type,
+      currency_code: leg.currencyCode,
+      amount_minor: leg.amountMinor,
+      amount_base_minor: leg.amountBaseMinor,
+      exchange_rate: leg.exchangeRate,
+      date: '2026-11-01',
+      description,
+    }))
+  );
+  if (insertError) {
+    throw new Error(`legacy leg insert failed: ${insertError.message}`);
+  }
+
+  const { error: transferError } = await client.from('transfers').insert({
+    id: transferId,
+    from_transaction_id: legIds[0],
+    to_transaction_id: legIds[1],
+  });
+  if (transferError) {
+    throw new Error(`legacy transfer insert failed: ${transferError.message}`);
+  }
+
+  return transferId;
+}
+
+async function readSingleLeg(
+  client: SupabaseClient,
+  legId: string
+): Promise<Leg> {
+  const { data, error } = await client
+    .from('transactions')
+    .select(
+      'id, type, amount_minor, amount_base_minor, exchange_rate, currency_code'
+    )
+    .eq('id', legId)
+    .single();
+  if (error || !data) {
+    throw new Error(`leg read failed: ${error?.message}`);
+  }
+  return data as Leg;
+}
+
 const num = (value: string | number): number => Number(value);
 
 describe('create_transfer stores each leg value in the base currency (#159)', () => {
@@ -383,5 +460,261 @@ describe('the base currency is the user profile base_currency, not a hardcoded U
 
     expect(await readBalance(client, fixture.usdAccountId)).toBe(99_000);
     expect(await readBalance(client, fixture.vesAccountId)).toBe(11_075_000);
+  });
+});
+
+describe('a realistic VES rate fits the stored exchange_rate (#159 S2 capacity)', () => {
+  const client = createServiceRoleClient();
+  let fixture: Fixture;
+
+  beforeEach(async () => {
+    fixture = await seedFixture(
+      client,
+      BASE_USD_FIXTURE_EMAIL,
+      'USD',
+      USD_START_BALANCE_MINOR,
+      VES_START_BALANCE_MINOR
+    );
+  });
+
+  afterEach(async () => {
+    await teardownFixture(client, fixture);
+  });
+
+  it('S2: USD -> VES at 50000 VES per USD stores the base-relative rate on both legs', async () => {
+    const transferId = await createTransfer(client, {
+      userId: fixture.userId,
+      fromAccountId: fixture.usdAccountId,
+      toAccountId: fixture.vesAccountId,
+      amountMajor: 1,
+      exchangeRate: 50_000,
+    });
+
+    const { from, to } = await readLegs(client, transferId);
+
+    // 1.00 USD -> 50,000.00 VES, base value 1.00 USD on both legs.
+    expect(from.amount_minor).toBe(100);
+    expect(from.amount_base_minor).toBe(100);
+    expect(num(from.exchange_rate)).toBe(50_000);
+
+    expect(to.amount_minor).toBe(5_000_000);
+    expect(to.amount_base_minor).toBe(100);
+    expect(num(to.exchange_rate)).toBe(50_000);
+
+    expect(await readBalance(client, fixture.usdAccountId)).toBe(99_900);
+    expect(await readBalance(client, fixture.vesAccountId)).toBe(
+      VES_START_BALANCE_MINOR + 5_000_000
+    );
+  });
+
+  it('S2: VES -> USD at 50000 VES per USD stores 50000 on both legs, not 0.00002', async () => {
+    const transferId = await createTransfer(client, {
+      userId: fixture.userId,
+      fromAccountId: fixture.vesAccountId,
+      toAccountId: fixture.usdAccountId,
+      // 10,000.00 VES at 50,000 VES per USD -> 0.20 USD
+      amountMajor: 10_000,
+      exchangeRate: 0.00002,
+    });
+
+    const { from, to } = await readLegs(client, transferId);
+
+    expect(from.amount_minor).toBe(VES_START_BALANCE_MINOR);
+    expect(from.amount_base_minor).toBe(20);
+    expect(num(from.exchange_rate)).toBe(50_000);
+
+    expect(to.amount_minor).toBe(20);
+    expect(to.amount_base_minor).toBe(20);
+    expect(num(to.exchange_rate)).toBe(50_000);
+
+    expect(await readBalance(client, fixture.vesAccountId)).toBe(0);
+    expect(await readBalance(client, fixture.usdAccountId)).toBe(100_020);
+  });
+});
+
+describe('backfill_transfer_base_currency corrects stored history (#159 S3)', () => {
+  const client = createServiceRoleClient();
+  let fixture: Fixture;
+
+  beforeEach(async () => {
+    fixture = await seedFixture(
+      client,
+      BASE_USD_FIXTURE_EMAIL,
+      'USD',
+      USD_START_BALANCE_MINOR,
+      VES_START_BALANCE_MINOR
+    );
+  });
+
+  afterEach(async () => {
+    await teardownFixture(client, fixture);
+  });
+
+  it('S3: fixes both rate directions, leaves a hand-corrected rate fixed, is idempotent and never moves balances', async () => {
+    const balancesBefore = {
+      usd: await readBalance(client, fixture.usdAccountId),
+      secondUsd: await readBalance(client, fixture.secondUsdAccountId),
+      ves: await readBalance(client, fixture.vesAccountId),
+    };
+
+    // A) USD -> VES as the old RPC wrote it: the VES leg counts its own figure.
+    const usdToVes = await insertTransferPair(
+      client,
+      [
+        {
+          accountId: fixture.usdAccountId,
+          type: 'TRANSFER_OUT',
+          currencyCode: 'USD',
+          amountMinor: 1000,
+          amountBaseMinor: 1000,
+          exchangeRate: 1075,
+        },
+        {
+          accountId: fixture.vesAccountId,
+          type: 'TRANSFER_IN',
+          currencyCode: 'VES',
+          amountMinor: 1_075_000,
+          amountBaseMinor: 1_075_000,
+          exchangeRate: 1075,
+        },
+      ],
+      'legacy USD->VES pair'
+    );
+
+    // B) VES -> USD as the old RPC wrote it: own figure as base, pair rate.
+    const vesToUsd = await insertTransferPair(
+      client,
+      [
+        {
+          accountId: fixture.vesAccountId,
+          type: 'TRANSFER_OUT',
+          currencyCode: 'VES',
+          amountMinor: 50_000,
+          amountBaseMinor: 50_000,
+          exchangeRate: 0.001,
+        },
+        {
+          accountId: fixture.usdAccountId,
+          type: 'TRANSFER_IN',
+          currencyCode: 'USD',
+          amountMinor: 50,
+          amountBaseMinor: 50,
+          exchangeRate: 0.001,
+        },
+      ],
+      'legacy VES->USD pair'
+    );
+
+    // C) A hand-corrected VES leg: base value already right, rate still 0.00093.
+    const handCorrected = await insertTransferPair(
+      client,
+      [
+        {
+          accountId: fixture.vesAccountId,
+          type: 'TRANSFER_OUT',
+          currencyCode: 'VES',
+          amountMinor: 1_075_000,
+          amountBaseMinor: 1000,
+          exchangeRate: 0.00093,
+        },
+        {
+          accountId: fixture.usdAccountId,
+          type: 'TRANSFER_IN',
+          currencyCode: 'USD',
+          amountMinor: 1000,
+          amountBaseMinor: 1000,
+          exchangeRate: 0.00093,
+        },
+      ],
+      'hand-corrected VES->USD pair'
+    );
+
+    // D) Same-currency pair and a non-transfer row must never be touched.
+    const sameCurrency = await insertTransferPair(
+      client,
+      [
+        {
+          accountId: fixture.usdAccountId,
+          type: 'TRANSFER_OUT',
+          currencyCode: 'USD',
+          amountMinor: 2500,
+          amountBaseMinor: 2500,
+          exchangeRate: 1,
+        },
+        {
+          accountId: fixture.secondUsdAccountId,
+          type: 'TRANSFER_IN',
+          currencyCode: 'USD',
+          amountMinor: 2500,
+          amountBaseMinor: 2500,
+          exchangeRate: 1,
+        },
+      ],
+      'legacy same-currency pair'
+    );
+
+    const expenseId = randomUUID();
+    const { error: expenseError } = await client.from('transactions').insert({
+      id: expenseId,
+      account_id: fixture.vesAccountId,
+      type: 'EXPENSE',
+      currency_code: 'VES',
+      amount_minor: 12_345,
+      amount_base_minor: 12_345,
+      exchange_rate: 0.001,
+      date: '2026-11-04',
+      description: 'non-transfer expense',
+    });
+    if (expenseError) {
+      throw new Error(`expense insert failed: ${expenseError.message}`);
+    }
+
+    const firstRunUpdates = await runBackfill(client);
+    expect(firstRunUpdates).toBeGreaterThanOrEqual(5);
+
+    // A) the VES leg now carries the base value, rate unchanged at 1075.
+    const usdToVesLegs = await readLegs(client, usdToVes);
+    expect(usdToVesLegs.from.amount_base_minor).toBe(1000);
+    expect(usdToVesLegs.to.amount_base_minor).toBe(1000);
+    expect(num(usdToVesLegs.to.exchange_rate)).toBe(1075);
+
+    // B) both legs now carry the USD value and VES per USD.
+    const vesToUsdLegs = await readLegs(client, vesToUsd);
+    expect(vesToUsdLegs.from.amount_base_minor).toBe(50);
+    expect(num(vesToUsdLegs.from.exchange_rate)).toBe(1000);
+    expect(vesToUsdLegs.to.amount_base_minor).toBe(50);
+    expect(num(vesToUsdLegs.to.exchange_rate)).toBe(1000);
+
+    // C) the hand-corrected base value survives; only the rate is fixed.
+    const handCorrectedLegs = await readLegs(client, handCorrected);
+    expect(handCorrectedLegs.from.amount_base_minor).toBe(1000);
+    expect(num(handCorrectedLegs.from.exchange_rate)).toBe(1075);
+    expect(handCorrectedLegs.to.amount_base_minor).toBe(1000);
+    expect(num(handCorrectedLegs.to.exchange_rate)).toBe(1075);
+
+    // D) untouched rows stay exactly as they were.
+    const sameCurrencyLegs = await readLegs(client, sameCurrency);
+    expect(sameCurrencyLegs.from.amount_base_minor).toBe(2500);
+    expect(num(sameCurrencyLegs.from.exchange_rate)).toBe(1);
+    expect(sameCurrencyLegs.to.amount_base_minor).toBe(2500);
+    expect(num(sameCurrencyLegs.to.exchange_rate)).toBe(1);
+
+    const expense = await readSingleLeg(client, expenseId);
+    expect(expense.amount_base_minor).toBe(12_345);
+    expect(num(expense.exchange_rate)).toBe(0.001);
+
+    // Balances never move: this is a column repair, not a posting.
+    expect(await readBalance(client, fixture.usdAccountId)).toBe(
+      balancesBefore.usd
+    );
+    expect(await readBalance(client, fixture.secondUsdAccountId)).toBe(
+      balancesBefore.secondUsd
+    );
+    expect(await readBalance(client, fixture.vesAccountId)).toBe(
+      balancesBefore.ves
+    );
+
+    // Second run: everything already holds the derived values, so nothing moves.
+    expect(await runBackfill(client)).toBe(0);
   });
 });

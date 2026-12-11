@@ -38,6 +38,19 @@
 -- reads the legs' own amounts/currencies to derive the values, and it touches
 -- neither account balances, same-currency transfers, nor non-transfer rows.
 
+-- ---------------------------------------------------------------------------
+-- S2 capacity: the stored rate is now computed in the base currency's
+-- direction, where a weak base currency produces rates far above the old
+-- numeric(10,6) ceiling (VES/USD is ~1075 today; 20,000 VES/USD already failed
+-- with "numeric field overflow"). Widen the column before the function and the
+-- backfill write into it. Verified with pg_depend: no view, rule, index,
+-- constraint or composite type depends on this column, and the RPCs that
+-- return `public.transactions` use the table's own row type, which follows the
+-- table. Nothing widens or narrows a caller's value except the scale itself.
+-- ---------------------------------------------------------------------------
+ALTER TABLE public.transactions
+  ALTER COLUMN exchange_rate TYPE numeric(20,8);
+
 CREATE OR REPLACE FUNCTION public.create_transfer(
   p_user_id uuid,
   p_from_account_id uuid,
@@ -284,87 +297,117 @@ GRANT ALL ON FUNCTION public.create_transfer(uuid, uuid, uuid, numeric, text, da
 -- ---------------------------------------------------------------------------
 -- Backfill (S3): correct existing cross-currency transfer pairs.
 --
+-- Exposed as a function so the correction is executable and testable (the db
+-- suite calls it twice through the service-role client), and so the migration
+-- and any later maintenance run use exactly the same statement.
+--
 -- Derived only from each pair's own legs (currencies + integer minor amounts),
--- so a second run recomputes the same values and the guard in the final WHERE
--- clause leaves every already-correct row untouched. Same-currency pairs,
--- non-transfer rows and account balances are never part of this statement.
--- `transactions_updated_at` still fires on the rows that really change.
+-- so a second run recomputes the same values and the guard in the UPDATE's
+-- WHERE clause leaves every already-correct row untouched. Same-currency pairs,
+-- non-transfer rows and account balances are never part of it. The table's
+-- `transactions_updated_at` trigger still fires only on rows that really change.
+-- Returns the number of legs it corrected.
 -- ---------------------------------------------------------------------------
-WITH transfer_pairs AS (
-  SELECT
-    f.id AS from_txn_id,
-    ti.id AS to_txn_id,
-    f.amount_minor AS from_amount_minor,
-    ti.amount_minor AS to_amount_minor,
-    f.currency_code AS from_currency,
-    ti.currency_code AS to_currency,
-    f.exchange_rate AS current_rate,
-    COALESCE(u.base_currency, 'USD') AS base_currency,
-    CASE
-      WHEN f.currency_code IN ('JPY', 'CLP', 'COP') THEN 0
-      ELSE 2
-    END AS from_decimals,
-    CASE
-      WHEN ti.currency_code IN ('JPY', 'CLP', 'COP') THEN 0
-      ELSE 2
-    END AS to_decimals
-  FROM public.transfers t
-  JOIN public.transactions f
-    ON f.id = t.from_transaction_id AND f.type = 'TRANSFER_OUT'
-  JOIN public.transactions ti
-    ON ti.id = t.to_transaction_id AND ti.type = 'TRANSFER_IN'
-  LEFT JOIN public.accounts fa ON fa.id = f.account_id
-  LEFT JOIN public.users u ON u.id = fa.user_id
-  WHERE f.currency_code <> ti.currency_code
-    AND f.amount_minor > 0
-    AND ti.amount_minor > 0
-),
-valuated AS (
-  SELECT
-    p.*,
-    p.from_currency = p.base_currency AS from_is_base,
-    p.to_currency = p.base_currency AS to_is_base,
-    -- Destination units per source unit, in major units of each currency.
-    ((p.to_amount_minor::numeric / (10::numeric ^ p.to_decimals))
-      / (p.from_amount_minor::numeric / (10::numeric ^ p.from_decimals)))::numeric
-      AS pair_rate
-  FROM transfer_pairs p
-),
-legs AS (
-  SELECT
-    v.from_txn_id AS txn_id,
-    CASE
-      WHEN v.to_is_base THEN v.to_amount_minor
-      ELSE v.from_amount_minor
-    END AS base_minor,
-    CASE
-      WHEN v.from_is_base THEN ROUND(v.pair_rate, 6)
-      WHEN v.to_is_base THEN ROUND(1 / v.pair_rate, 6)
-      ELSE ROUND(v.current_rate, 6)
-    END AS stored_rate
-  FROM valuated v
-  UNION ALL
-  SELECT
-    v.to_txn_id AS txn_id,
-    CASE
-      WHEN v.to_is_base THEN v.to_amount_minor
-      ELSE v.from_amount_minor
-    END AS base_minor,
-    CASE
-      WHEN v.from_is_base THEN ROUND(v.pair_rate, 6)
-      WHEN v.to_is_base THEN ROUND(1 / v.pair_rate, 6)
-      ELSE ROUND(v.current_rate, 6)
-    END AS stored_rate
-  FROM valuated v
-)
-UPDATE public.transactions tx
-SET amount_base_minor = l.base_minor,
-    exchange_rate = l.stored_rate
-FROM legs l
-WHERE tx.id = l.txn_id
-  AND (
-    tx.amount_base_minor IS DISTINCT FROM l.base_minor
-    OR tx.exchange_rate IS DISTINCT FROM l.stored_rate
-  );
+CREATE OR REPLACE FUNCTION public.backfill_transfer_base_currency()
+RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path TO 'public'
+AS $$
+DECLARE
+  v_updated bigint;
+BEGIN
+  WITH transfer_pairs AS (
+    SELECT
+      f.id AS from_txn_id,
+      ti.id AS to_txn_id,
+      f.amount_minor AS from_amount_minor,
+      ti.amount_minor AS to_amount_minor,
+      f.currency_code AS from_currency,
+      ti.currency_code AS to_currency,
+      f.exchange_rate AS current_rate,
+      COALESCE(u.base_currency, 'USD') AS base_currency,
+      CASE
+        WHEN f.currency_code IN ('JPY', 'CLP', 'COP') THEN 0
+        ELSE 2
+      END AS from_decimals,
+      CASE
+        WHEN ti.currency_code IN ('JPY', 'CLP', 'COP') THEN 0
+        ELSE 2
+      END AS to_decimals
+    FROM public.transfers t
+    JOIN public.transactions f
+      ON f.id = t.from_transaction_id AND f.type = 'TRANSFER_OUT'
+    JOIN public.transactions ti
+      ON ti.id = t.to_transaction_id AND ti.type = 'TRANSFER_IN'
+    LEFT JOIN public.accounts fa ON fa.id = f.account_id
+    LEFT JOIN public.users u ON u.id = fa.user_id
+    WHERE f.currency_code <> ti.currency_code
+      AND f.amount_minor > 0
+      AND ti.amount_minor > 0
+  ),
+  valuated AS (
+    SELECT
+      p.*,
+      p.from_currency = p.base_currency AS from_is_base,
+      p.to_currency = p.base_currency AS to_is_base,
+      -- Destination units per source unit, in major units of each currency.
+      ((p.to_amount_minor::numeric / (10::numeric ^ p.to_decimals))
+        / (p.from_amount_minor::numeric / (10::numeric ^ p.from_decimals)))::numeric
+        AS pair_rate
+    FROM transfer_pairs p
+  ),
+  legs AS (
+    SELECT
+      v.from_txn_id AS txn_id,
+      CASE
+        WHEN v.to_is_base THEN v.to_amount_minor
+        ELSE v.from_amount_minor
+      END AS base_minor,
+      CASE
+        WHEN v.from_is_base THEN ROUND(v.pair_rate, 6)
+        WHEN v.to_is_base THEN ROUND(1 / v.pair_rate, 6)
+        ELSE ROUND(v.current_rate, 6)
+      END AS stored_rate
+    FROM valuated v
+    UNION ALL
+    SELECT
+      v.to_txn_id AS txn_id,
+      CASE
+        WHEN v.to_is_base THEN v.to_amount_minor
+        ELSE v.from_amount_minor
+      END AS base_minor,
+      CASE
+        WHEN v.from_is_base THEN ROUND(v.pair_rate, 6)
+        WHEN v.to_is_base THEN ROUND(1 / v.pair_rate, 6)
+        ELSE ROUND(v.current_rate, 6)
+      END AS stored_rate
+    FROM valuated v
+  ),
+  fixed AS (
+    UPDATE public.transactions tx
+    SET amount_base_minor = l.base_minor,
+        exchange_rate = l.stored_rate
+    FROM legs l
+    WHERE tx.id = l.txn_id
+      AND (
+        tx.amount_base_minor IS DISTINCT FROM l.base_minor
+        OR tx.exchange_rate IS DISTINCT FROM l.stored_rate
+      )
+    RETURNING tx.id
+  )
+  SELECT count(*) INTO v_updated FROM fixed;
+
+  RETURN v_updated;
+END;
+$$;
+
+ALTER FUNCTION public.backfill_transfer_base_currency() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.backfill_transfer_base_currency() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.backfill_transfer_base_currency() FROM anon;
+REVOKE ALL ON FUNCTION public.backfill_transfer_base_currency() FROM authenticated;
+GRANT EXECUTE ON FUNCTION public.backfill_transfer_base_currency() TO service_role;
+
+-- Run the correction once as part of this migration; a re-run updates nothing.
+SELECT public.backfill_transfer_base_currency();
 
 SELECT pg_notify('pgrst', 'reload schema');
