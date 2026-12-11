@@ -28,12 +28,26 @@ const ISLR_MIGRATION_PATH = join(
   'supabase/migrations/20261212120000_tax_settings_islr.sql'
 );
 
+/**
+ * The deadline reminders (#162) add the reminder settings to the same row and
+ * need one durable claim per sent reminder. The claim's primary key is the
+ * dedupe rule: without it the daily cron could notify the same deadline twice.
+ */
+const REMINDERS_MIGRATION_PATH = join(
+  process.cwd(),
+  'supabase/migrations/20261213120000_tax_reminders.sql'
+);
+
 function readMigration(): string {
   return readFileSync(MIGRATION_PATH, 'utf8');
 }
 
 function readIslrMigration(): string {
   return readFileSync(ISLR_MIGRATION_PATH, 'utf8');
+}
+
+function readRemindersMigration(): string {
+  return readFileSync(REMINDERS_MIGRATION_PATH, 'utf8');
 }
 
 interface PolicyBlock {
@@ -180,6 +194,65 @@ describe('tax settings ISLR migration', () => {
     // migration already grants exactly the owner SELECT/INSERT/UPDATE.
     expect(islrMigration).not.toMatch(/CREATE POLICY/i);
     expect(islrMigration).not.toMatch(/FOR\s+(SELECT|INSERT|UPDATE|DELETE)/i);
+    expect(readMigration()).toMatch(
+      /ALTER TABLE public\.tax_settings ENABLE ROW LEVEL SECURITY/
+    );
+  });
+});
+
+describe('tax reminders migration', () => {
+  it('adds the reminder settings to the owner-scoped row', () => {
+    const migration = readRemindersMigration();
+
+    expect(migration).toMatch(
+      /ADD COLUMN IF NOT EXISTS reminder_lead_days smallint NOT NULL DEFAULT 15/
+    );
+    expect(migration).toMatch(
+      /ADD COLUMN IF NOT EXISTS custom_deadlines jsonb NOT NULL DEFAULT '\[\]'::jsonb/
+    );
+    expect(migration).toMatch(
+      /ADD COLUMN IF NOT EXISTS declared_years integer\[\] NOT NULL DEFAULT '\{\}'::integer\[\]/
+    );
+  });
+
+  it('rejects a lead window and a deadline list the UI cannot render', () => {
+    const migration = readRemindersMigration();
+
+    expect(migration).toContain('CHECK (reminder_lead_days BETWEEN 1 AND 90)');
+    expect(migration).toContain(
+      "CHECK (jsonb_typeof(custom_deadlines) = 'array')"
+    );
+  });
+
+  it('enforces one reminder claim per user and deadline', () => {
+    const migration = readRemindersMigration();
+
+    expect(migration).toContain(
+      'CREATE TABLE IF NOT EXISTS public.tax_reminder_log'
+    );
+    expect(migration).toContain(
+      'CONSTRAINT tax_reminder_log_pkey PRIMARY KEY (user_id, deadline_key)'
+    );
+    // A key without its owner would collide across users.
+    expect(migration).toContain('deadline_key text NOT NULL');
+    expect(migration).toContain(
+      'user_id uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE'
+    );
+  });
+
+  it('lets no session read the reminder log', () => {
+    const migration = readRemindersMigration();
+
+    expect(migration).toContain(
+      'ALTER TABLE public.tax_reminder_log ENABLE ROW LEVEL SECURITY'
+    );
+    // Service-role only: any policy here would expose the log to the caller it
+    // names, and nothing outside the cron reads it.
+    expect(migration).not.toMatch(/CREATE POLICY/i);
+  });
+
+  it('widens no policy on the settings row', () => {
+    expect(readRemindersMigration()).not.toMatch(/CREATE POLICY/i);
     expect(readMigration()).toMatch(
       /ALTER TABLE public\.tax_settings ENABLE ROW LEVEL SECURITY/
     );

@@ -50,6 +50,7 @@ import {
   type IslrSettings,
 } from '@/lib/taxes/islr';
 import { IslrCalculator } from '@/components/taxes/islr-calculator';
+import { TaxReminders } from '@/components/taxes/tax-reminders';
 import {
   fetchTaxSettings,
   saveIgtfAccountIds,
@@ -782,6 +783,13 @@ export function TaxesPageClient() {
         loadError={islrError}
         settingsReady={settingsLoaded}
         onChange={updateIslrSettings}
+      />
+
+      <TaxReminders
+        year={year}
+        // The IGTF selection the page is showing, so the first save of the
+        // section cannot empty it (`null` = the row already holds a choice).
+        igtfAccountIds={savedAccountIds === null ? selection.accountIds : null}
       />
     </div>
   );
