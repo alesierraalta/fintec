@@ -63,7 +63,7 @@ interface TransferHistoryProps {
 }
 
 export function TransferHistory({ className = '' }: TransferHistoryProps) {
-  const { session, loading: authLoading } = useAuth();
+  const { session, baseCurrency, loading: authLoading } = useAuth();
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -131,11 +131,11 @@ export function TransferHistory({ className = '' }: TransferHistoryProps) {
     loadTransfers();
   }, [loadTransfers, authLoading, session?.access_token]);
 
-      useFinancialDataSync(
-    session?.user?.id,
-    () => loadTransfers(),
-    ['transactions', 'accounts', 'budgets'],
-  );
+  useFinancialDataSync(session?.user?.id, () => loadTransfers(), [
+    'transactions',
+    'accounts',
+    'budgets',
+  ]);
 
   const filteredTransfers = transfers
     .filter((transfer) => {
@@ -221,7 +221,12 @@ export function TransferHistory({ className = '' }: TransferHistoryProps) {
     )
       return null;
 
-    const rate = from.exchangeRate;
+    // Since #159 the stored rate of a transfer leg is a base-currency rate
+    // (units of the non-base currency per 1 base currency unit) whenever one
+    // leg is in the user's base currency. Recover the pair's own direction
+    // (destination units per source unit) before formatting it.
+    const isBaseDestination = to.currencyCode === (baseCurrency || 'USD');
+    const rate = isBaseDestination ? 1 / from.exchangeRate : from.exchangeRate;
 
     if (from.currencyCode === 'VES' && to.currencyCode === 'USD') {
       return `1 USD = ${(1 / rate).toFixed(2)} VES`;
@@ -726,11 +731,15 @@ export function TransferHistory({ className = '' }: TransferHistoryProps) {
                                 transfer.amount,
                                 transfer.fromTransaction.currencyCode
                               )}
-                              {transfer.fromTransaction.currencyCode === 'VES' &&
+                              {transfer.fromTransaction.currencyCode ===
+                                'VES' &&
                                 vesLiveEquivalent(transfer.amount) && (
                                   <span className="text-[10px] font-normal text-neutral-400">
                                     {vesLiveEquivalent(transfer.amount)!.text} ·{' '}
-                                    {vesLiveEquivalent(transfer.amount)!.provenance}
+                                    {
+                                      vesLiveEquivalent(transfer.amount)!
+                                        .provenance
+                                    }
                                   </span>
                                 )}
                             </span>
