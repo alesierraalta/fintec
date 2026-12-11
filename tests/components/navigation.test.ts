@@ -23,6 +23,7 @@ describe('mobile navigation route roles', () => {
       '/budgets',
       '/pending',
       '/reports',
+      '/taxes',
       '/calculator',
       '/debts',
       '/p2p-offers',
