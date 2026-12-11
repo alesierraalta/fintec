@@ -47,6 +47,9 @@ const ALLOWED_FILES = new Set([
   'lib/ai/tools/resolvers.ts',
   // Chat needs the request user's base currency to build its tool context.
   'app/api/chat/route.ts',
+  // The tax API needs the token owner's base currency to label every estimate;
+  // the users-profile repository exposes no read.
+  'lib/taxes/server/tax-data.ts',
   // Legal acceptance routes
   'app/api/legal/acceptance/route.ts',
   'lib/legal/user-data.ts',

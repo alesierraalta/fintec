@@ -43,6 +43,9 @@ Usage:
                  [--page <n>] [--limit <n>] [--json]
   fintec capture <file> [--note <text>] [--source terminal|gmail|share]
                   [--mime-type <mime>] [--idempotency-key <key>] [--json]
+  fintec taxes [--year <yyyy>] [--json]
+  fintec igtf [--year <yyyy>] [--json]
+  fintec islr [--year <yyyy>] [--json]
 
 Options:
   --json              print the API payload as JSON instead of a summary
@@ -64,6 +67,7 @@ const NUMERIC_ARGUMENTS = new Set([
   'limit',
   'amountMajor',
   'exchangeRate',
+  'year',
 ]);
 
 interface CommandSpec {
@@ -148,6 +152,21 @@ const COMMANDS: Record<string, CommandSpec> = {
       'mime-type': 'mimeType',
       'idempotency-key': 'idempotencyKey',
     },
+  },
+  taxes: {
+    tool: 'get_tax_summary',
+    positionals: [],
+    flags: { year: 'year' },
+  },
+  igtf: {
+    tool: 'get_igtf_estimate',
+    positionals: [],
+    flags: { year: 'year' },
+  },
+  islr: {
+    tool: 'get_islr_estimate',
+    positionals: [],
+    flags: { year: 'year' },
   },
 };
 
@@ -365,6 +384,78 @@ function formatPending(data: unknown): string {
     .join('\n');
 }
 
+function formatTaxSummary(data: unknown): string {
+  const summary = readObject(data);
+  const year = readNumber(summary, 'year');
+  const currency = readString(summary, 'baseCurrencyCode');
+  const totals = readObject(summary.totals);
+
+  if (summary.hasData !== true) {
+    return `${year}: no hay cargos en «Impuestos» ni «Comisiones bancarias».`;
+  }
+
+  const categories = readArray(summary, 'categories')
+    .map(
+      (category) =>
+        `${readString(category, 'category')} ${readNumber(category, 'base')} ${currency}`
+    )
+    .join('  ·  ');
+
+  return `${year}: ${categories}  ·  total ${readNumber(totals, 'base')} ${currency}`;
+}
+
+function formatIgtfEstimate(data: unknown): string {
+  const payload = readObject(data);
+  const estimate = readObject(payload.estimate);
+  const currency = readString(payload, 'baseCurrencyCode');
+
+  if (payload.hasData !== true) {
+    return `${readString(payload, 'year')}: no hay pagos en divisas que causen IGTF.`;
+  }
+
+  const rules = readObject(payload.rules);
+  return `${readString(payload, 'year')}: base ${readNumber(estimate, 'base')} ${currency} × ${readNumber(rules, 'ratePercent')}% = ${readNumber(estimate, 'igtf')} ${currency} (${readNumber(estimate, 'paymentCount')} pagos) — estimación`;
+}
+
+/** Art. 80 verdict of the API, in the user's language. */
+const FILING_VERDICT_TEXT: Record<string, string> = {
+  must_file: 'sí',
+  may_need_to_file: 'posiblemente (depende de tus costos)',
+  not_required: 'no',
+};
+
+function formatIslrEstimate(data: unknown): string {
+  const payload = readObject(data);
+  const estimate = readObject(payload.estimate);
+  const income = readObject(payload.income);
+
+  if (payload.hasData !== true) {
+    return `${readString(payload, 'year')}: no hay ingresos registrados para estimar el ISLR.`;
+  }
+
+  const verdict =
+    FILING_VERDICT_TEXT[readString(estimate, 'filingVerdict')] ??
+    'no determinado';
+  const missing = readNumber(income, 'missingRateCount');
+  const caveat =
+    typeof missing === 'number' && missing > 0
+      ? `  (${missing} ingreso(s) sin tasa, excluidos)`
+      : '';
+
+  return `${readString(payload, 'year')}: ISLR estimado ${formatMinorVes(readNumber(estimate, 'impuestoAPagarVesMinor'))} VES sobre ${formatMinorVes(readNumber(income, 'totalVesMinor'))} VES de ingresos · declarar: ${verdict}${caveat} — estimación`;
+}
+
+/** Integer minor units to a decimal bolívar string, without floats. */
+function formatMinorVes(value: number | string): string {
+  const minor = typeof value === 'number' ? Math.trunc(value) : 0;
+  const negative = minor < 0;
+  const absolute = Math.abs(minor);
+  const whole = Math.trunc(absolute / 100);
+  const fraction = absolute % 100;
+
+  return `${negative ? '-' : ''}${whole},${String(fraction).padStart(2, '0')}`;
+}
+
 function readObject(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object'
     ? (value as Record<string, unknown>)
@@ -418,6 +509,12 @@ function formatData(command: string, data: unknown): string {
       const capture = readObject(readObject(data).capture ?? data);
       return `capture stored: ${readString(capture, 'id')}  ${readString(capture, 'kind')}`;
     }
+    case 'taxes':
+      return formatTaxSummary(data);
+    case 'igtf':
+      return formatIgtfEstimate(data);
+    case 'islr':
+      return formatIslrEstimate(data);
     default:
       return JSON.stringify(data, null, 2);
   }

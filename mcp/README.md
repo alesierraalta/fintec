@@ -5,7 +5,7 @@ FinTec from outside the app: an MCP server and a `fintec` CLI over the same
 transfers and captures, without opening the app (spec T4, issues #149; specs
 S1, S3, S4).
 
-Both front ends are the **same seven operations** (`mcp/src/tools.ts`): the
+Both front ends are the **same ten operations** (`mcp/src/tools.ts`): the
 server registers them as MCP tools, the CLI maps a subcommand to the same
 argument object and calls the same `run`. They only ever talk HTTP — no
 Supabase client, no SQL, no service role — so the ledger cannot be reached
@@ -37,6 +37,9 @@ chmod 600 ~/.config/fintec/token
 | `create_transfer`    | `POST /api/v1/transfers`             | needs `Idempotency-Key` and, cross-currency, a positive `exchangeRate` |
 | `capture_upload`     | `POST /api/v1/captures`              | multipart for a path, JSON for base64 or text                          |
 | `list_pending`       | `GET /api/v1/pending`                | read only; settling stays a user action in the app                     |
+| `get_tax_summary`    | `GET /api/v1/taxes/summary`          | paid-by-year tax charges per charge type (S1/S8)                       |
+| `get_igtf_estimate`  | `GET /api/v1/taxes/igtf`             | 3% of the year's non-VES payments, with its legal source (S3/S8)       |
+| `get_islr_estimate`  | `GET /api/v1/taxes/islr`             | annual ISLR of a resident individual, step by step (S4/S8)             |
 
 Every tool advertises a plain JSON Schema input object and rejects an unknown
 argument instead of silently ignoring it (a typo like `ammount` must not look
@@ -79,6 +82,9 @@ fintec expense --account <id> --category <id> --amount 12.5 \
 fintec transfer --from <id> --to <id> --amount 40 --rate 36.5   # --from-account/--to-account also accepted
 fintec pending --kind receipt --currency USD
 fintec capture ./recibo.png --note "mercado del sábado"
+fintec taxes --year 2026      # what the bank and the state already charged
+fintec igtf  --year 2026      # IGTF estimate, 3% of non-VES payments
+fintec islr  --year 2026      # annual ISLR estimate
 ```
 
 Add `--json` anywhere to print the API payload untouched (pipe-friendly). Every
@@ -125,10 +131,12 @@ built-ins.
 
 ## Tests
 
-Lives in `tests/node/mcp/` and runs with the repo's `node` Jest project:
+Lives in `tests/node/mcp/` and `tests/api/v1-taxes-mcp-tools.test.ts`, and runs
+with the repo's Jest projects:
 
 ```bash
 npx jest --selectProjects node --testPathPattern "tests/node/mcp"
+npx jest --selectProjects dom --testPathPattern "tests/api/v1-taxes"
 ```
 
 The tool tests speak the real MCP protocol over the SDK's in-memory transport
