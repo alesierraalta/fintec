@@ -451,12 +451,12 @@ describe('the base currency is the user profile base_currency, not a hardcoded U
     // USD is not this user's base currency: its base value is the VES leg.
     expect(from.amount_base_minor).toBe(1_075_000);
     // Units of the non-base currency (USD) per 1 unit of the base (VES).
-    expect(num(from.exchange_rate)).toBe(0.00093);
+    expect(num(from.exchange_rate)).toBe(0.00093023);
 
     expect(to.currency_code).toBe('VES');
     expect(to.amount_minor).toBe(1_075_000);
     expect(to.amount_base_minor).toBe(1_075_000);
-    expect(num(to.exchange_rate)).toBe(0.00093);
+    expect(num(to.exchange_rate)).toBe(0.00093023);
 
     expect(await readBalance(client, fixture.usdAccountId)).toBe(99_000);
     expect(await readBalance(client, fixture.vesAccountId)).toBe(11_075_000);

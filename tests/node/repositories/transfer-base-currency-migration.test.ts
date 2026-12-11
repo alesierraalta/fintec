@@ -120,7 +120,7 @@ describe('create_transfer base-currency value migration (#159 S1–S3)', () => {
 
     // Destination leg in base currency: the source leg stores the base value.
     expect(migration).toContain(
-      '      v_stored_rate := ROUND(1 / v_effective_rate, 6);\n' +
+      '      v_stored_rate := ROUND(1 / v_effective_rate, 8);\n' +
         '      v_from_base_minor := v_to_amount_minor;\n' +
         '      v_to_base_minor := v_to_amount_minor;'
     );
@@ -160,7 +160,7 @@ describe('create_transfer base-currency value migration (#159 S1–S3)', () => {
       '    v_to_account.currency_code,\n    v_stored_rate,'
     );
     // Rounded half-up to the column scale, never an unbounded numeric.
-    expect(migration).toContain('ROUND(1 / v_effective_rate, 6)');
+    expect(migration).toContain('ROUND(1 / v_effective_rate, 8)');
   });
 
   it('keeps the exchange-rate guard of 20261110120000 working', () => {
@@ -275,9 +275,9 @@ describe('create_transfer base-currency value migration (#159 S1–S3)', () => {
     const backfill = backfillBlock(migration);
 
     // Values derive only from the pair's own integer amounts and currencies.
-    expect(backfill).toContain('ROUND(1 / v.pair_rate, 6)');
-    expect(backfill).toContain('ROUND(v.pair_rate, 6)');
-    expect(backfill).toContain('ELSE ROUND(v.current_rate, 6)');
+    expect(backfill).toContain('ROUND(1 / v.pair_rate, 8)');
+    expect(backfill).toContain('ROUND(v.pair_rate, 8)');
+    expect(backfill).toContain('ELSE ROUND(v.current_rate, 8)');
 
     // ...and every already-correct row is skipped.
     expect(backfill).toContain(

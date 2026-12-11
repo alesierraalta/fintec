@@ -24,7 +24,7 @@
 --       * one leg is base      -> units of the non-base currency per 1 unit of
 --                                 the base currency, whichever direction the
 --                                 transfer goes, rounded half-up to the
---                                 column scale (6 decimals)
+--                                 column scale (8 decimals)
 --       * neither leg is base  -> the requested rate is kept on both legs,
 --                                 because the base-currency value of neither
 --                                 leg is knowable from this call
@@ -195,7 +195,7 @@ BEGIN
     ELSIF v_to_account.currency_code = v_base_currency THEN
       -- Destination leg is the base currency: the requested rate is base
       -- units per source unit, so the stored rate is its inverse.
-      v_stored_rate := ROUND(1 / v_effective_rate, 6);
+      v_stored_rate := ROUND(1 / v_effective_rate, 8);
       v_from_base_minor := v_to_amount_minor;
       v_to_base_minor := v_to_amount_minor;
     ELSE
@@ -364,9 +364,9 @@ BEGIN
         ELSE v.from_amount_minor
       END AS base_minor,
       CASE
-        WHEN v.from_is_base THEN ROUND(v.pair_rate, 6)
-        WHEN v.to_is_base THEN ROUND(1 / v.pair_rate, 6)
-        ELSE ROUND(v.current_rate, 6)
+        WHEN v.from_is_base THEN ROUND(v.pair_rate, 8)
+        WHEN v.to_is_base THEN ROUND(1 / v.pair_rate, 8)
+        ELSE ROUND(v.current_rate, 8)
       END AS stored_rate
     FROM valuated v
     UNION ALL
@@ -377,9 +377,9 @@ BEGIN
         ELSE v.from_amount_minor
       END AS base_minor,
       CASE
-        WHEN v.from_is_base THEN ROUND(v.pair_rate, 6)
-        WHEN v.to_is_base THEN ROUND(1 / v.pair_rate, 6)
-        ELSE ROUND(v.current_rate, 6)
+        WHEN v.from_is_base THEN ROUND(v.pair_rate, 8)
+        WHEN v.to_is_base THEN ROUND(1 / v.pair_rate, 8)
+        ELSE ROUND(v.current_rate, 8)
       END AS stored_rate
     FROM valuated v
   ),

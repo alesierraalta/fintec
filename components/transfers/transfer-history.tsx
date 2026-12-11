@@ -23,6 +23,7 @@ import {
   liveMoney,
 } from '@/lib/currency-display-policy';
 import { useBCVRates } from '@/hooks/use-bcv-rates';
+import { getCurrencyDecimals } from '@/lib/money';
 import { logger } from '@/lib/utils/logger';
 import { useAuth } from '@/hooks/use-auth';
 import { useFinancialDataSync } from '@/hooks/use-financial-data-sync';
@@ -222,11 +223,23 @@ export function TransferHistory({ className = '' }: TransferHistoryProps) {
       return null;
 
     // Since #159 the stored rate of a transfer leg is a base-currency rate
-    // (units of the non-base currency per 1 base currency unit) whenever one
-    // leg is in the user's base currency. Recover the pair's own direction
-    // (destination units per source unit) before formatting it.
+    // (units of the non-base currency per 1 base currency unit), rounded to the
+    // column scale. The legs' own amounts give the exact rate the transfer
+    // used, so derive it there and only fall back to inverting the stored rate.
     const isBaseDestination = to.currencyCode === (baseCurrency || 'USD');
-    const rate = isBaseDestination ? 1 / from.exchangeRate : from.exchangeRate;
+    const storedPairRate = isBaseDestination
+      ? 1 / from.exchangeRate
+      : from.exchangeRate;
+    const sameMinorScale =
+      getCurrencyDecimals(from.currencyCode) ===
+      getCurrencyDecimals(to.currencyCode);
+    const rate =
+      sameMinorScale && from.amountMinor > 0 && to.amountMinor > 0
+        ? to.amountMinor / from.amountMinor
+        : storedPairRate;
+
+    // Never render Infinity, NaN or 0: an unshowable rate is not shown.
+    if (!Number.isFinite(rate) || rate <= 0) return null;
 
     if (from.currencyCode === 'VES' && to.currencyCode === 'USD') {
       return `1 USD = ${(1 / rate).toFixed(2)} VES`;

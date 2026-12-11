@@ -110,7 +110,7 @@ describe('transfer history renders the real rate from the stored base-currency r
       )
     );
 
-    expect(rateText).toHaveTextContent('1 USD = 1075.27 VES');
+    expect(rateText).toHaveTextContent('1 USD = 1075.00 VES');
   });
 
   it('neither leg in base currency: the stored pair rate is shown as is', async () => {
@@ -124,5 +124,22 @@ describe('transfer history renders the real rate from the stored base-currency r
     );
 
     expect(rateText).toHaveTextContent('1 USD = 1075.00 VES');
+  });
+
+  it('a very large rate renders neither Infinity nor 0', async () => {
+    mockBaseCurrency = 'VES';
+
+    const rateText = await renderHistory(
+      transferWithStoredRate(
+        { currencyCode: 'USD', exchangeRate: 0.00000001, amountMinor: 1000 },
+        {
+          currencyCode: 'VES',
+          exchangeRate: 0.00000001,
+          amountMinor: 200_000_000_000,
+        }
+      )
+    );
+
+    expect(rateText).toHaveTextContent('1 USD = 200000000.00 VES');
   });
 });
