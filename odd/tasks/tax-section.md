@@ -12,14 +12,17 @@ Branch `feat/160-tax-section`; one task per issue, executed in order.
 - S4. ISLR estimate (#161): estimate the annual ISLR of a resident individual from the year's income in FinTec, converted to VES at each transaction's rate; rules (tariff in UT, current UT value — configurable, desgravamen único or detailed, personal and family-load rebates, filing threshold) verified against SENIAT sources before coding; step-by-step breakdown; whether the user must file; user can include/exclude incomes and add family loads or deductions; visible notice that it is an estimate and not a substitute for an accountant.
 - S5. Reminders (#162): reminders before the deadlines that apply (annual ISLR return due March 31, plus user-configured dates), via the existing notifications system; configurable lead days; no duplicate reminder for the same date and year; resolved once the year's return is recorded.
 - S6. Documents (#163): per fiscal year, upload private receipts (return form, withholding certificates, payments) and keep a summary (declared amount, paid amount, date, notes); storage and RLS prevent any other user from reading or deleting them.
+- S8. User (verbatim): "lo que te estoy diciendo de los impuestos debe también servirte a ti como backend para que tú puedas, bueno, en teoría no, o sea, no deberías, o sea, debería servirte para que tú también puedas consumir. O sea, justamente todo esto que estoy haciendo es para que yo pueda consumir desde aquí todo lo que yo esté buscando con fintech, no solamente consumir desde la aplicación. O sea, no sé si incluso cualquier persona que tenga su cuenta que pueda consumir el, el contenido que estamos ahorita haciendo con su agente."
+  Rule (#164): API v1 endpoints (existing token + scope scheme, read scope) return the paid-by-year summary, the IGTF estimate and the ISLR estimate for the token owner only, reusing `lib/taxes` (no duplicated rules); equivalent read-only MCP tools in `mcp/`; each response includes base, rate/rules used and the estimate notice; contract tests incl. missing token and insufficient scope.
 - S7. Cross-cutting: money in integer minor units, never floats; honest empty state when there is no data (never an invented «0,00»); UI copy in Spanish (existing app convention); follows the app's existing navigation, design system and data-access patterns.
 
 ## Tasks
 
-- T1 (S1, S2, S3, S7) #160 writer: «Impuestos» page + navigation entry + paid-by-year summary + IGTF estimate + tests. Commit: pending.
-- T2 (S2, S4, S7) #161 writer: ISLR calculator. Commit: pending.
+- T1 (S1, S2, S3, S7) #160 writer: «Impuestos» page + navigation entry + paid-by-year summary + IGTF estimate + tests. Commit: 7794d486 (verified PASS).
+- T2 (S2, S4, S7) #161 writer: ISLR calculator. Commit: 9887326b.
 - T3 (S2, S5, S7) #162 writer: reminders. Commit: pending.
 - T4 (S2, S6, S7) #163 writer: documents and yearly summary. Commit: pending.
+- T5 (S8, S7) #164 writer: tax API v1 endpoints + MCP tools. Commit: pending.
 
 ## Log
 
