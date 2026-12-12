@@ -51,6 +51,7 @@ import {
 } from '@/lib/taxes/islr';
 import { IslrCalculator } from '@/components/taxes/islr-calculator';
 import { TaxReminders } from '@/components/taxes/tax-reminders';
+import { TaxDocuments } from '@/components/taxes/tax-documents';
 import {
   fetchTaxSettings,
   saveIgtfAccountIds,
@@ -784,6 +785,8 @@ export function TaxesPageClient() {
         settingsReady={settingsLoaded}
         onChange={updateIslrSettings}
       />
+
+      <TaxDocuments year={year} />
 
       <TaxReminders year={year} />
     </div>

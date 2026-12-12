@@ -59,6 +59,11 @@ const ALLOWED_FILES = new Set([
   // browser client; RLS gates every statement by `auth.uid() = user_id`.
   'lib/taxes/tax-settings.ts',
   'lib/taxes/reminders/persistence.ts',
+  // The «Guardar papeles» section reads and writes its own `tax_declarations`
+  // and `tax_documents` rows and its private bucket objects with the browser
+  // client; RLS gates every table statement by `auth.uid() = user_id` and every
+  // storage object by the owner's folder.
+  'lib/taxes/documents/persistence.ts',
   // The daily tax-reminder cron runs without a session: it reads one user's
   // settings and reminder log by explicit id and claims each reminder through
   // the `send_tax_reminder` RPC (same shape as the Gmail cron).
