@@ -3,8 +3,7 @@
 // «Recordarme las fechas» (#162): the deadline reminders of the «Impuestos»
 // page. This component owns its settings end to end — it loads them, saves
 // every change and renders the upcoming deadlines — so the page only has to
-// pass the fiscal year it is showing and the IGTF selection it must not
-// overwrite on the first save of the section.
+// pass the fiscal year it is showing.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BellRing, Loader2, Plus, Trash2 } from 'lucide-react';
@@ -15,6 +14,8 @@ import { Input } from '@/components/ui/input';
 import { formatCaracasDayKey } from '@/lib/utils/date-key';
 import {
   DEFAULT_REMINDER_LEAD_DAYS,
+  MAX_CUSTOM_TAX_DEADLINES,
+  MAX_CUSTOM_TAX_DEADLINE_LABEL_LENGTH,
   MAX_REMINDER_LEAD_DAYS,
   MIN_REMINDER_LEAD_DAYS,
   defaultTaxReminderSettings,
@@ -34,12 +35,6 @@ import {
 export interface TaxRemindersProps {
   /** Fiscal year the «declarada» toggle refers to. */
   year: number;
-  /**
-   * The IGTF selection the page is showing. Forwarded so that the first save of
-   * the section cannot reset it to "no accounts"; `null` means the settings row
-   * already exists and the column must be left alone.
-   */
-  igtfAccountIds: readonly string[] | null;
 }
 
 function createCustomDeadlineId(): string {
@@ -60,7 +55,7 @@ function customDeadlineOf(
   );
 }
 
-export function TaxReminders({ year, igtfAccountIds }: TaxRemindersProps) {
+export function TaxReminders({ year }: TaxRemindersProps) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
 
@@ -115,12 +110,12 @@ export function TaxReminders({ year, igtfAccountIds }: TaxRemindersProps) {
       // Every write carries the whole settings object, so one successful save
       // repairs any earlier failure.
       saveChain.current = saveChain.current
-        .then(() => saveTaxReminderSettings(userId, next, igtfAccountIds))
+        .then(() => saveTaxReminderSettings(userId, next))
         .catch(() => {
           toast.error('No se pudieron guardar tus recordatorios');
         });
     },
-    [igtfAccountIds, userId]
+    [userId]
   );
 
   const toggleDeclaredYear = useCallback(
@@ -157,6 +152,10 @@ export function TaxReminders({ year, igtfAccountIds }: TaxRemindersProps) {
 
   const addCustomDeadline = useCallback(() => {
     const label = newLabel.trim().replace(/\s+/g, ' ');
+    if (settings.customDeadlines.length >= MAX_CUSTOM_TAX_DEADLINES) {
+      setFormError(`Puedes guardar hasta ${MAX_CUSTOM_TAX_DEADLINES} fechas.`);
+      return;
+    }
     if (!label) {
       setFormError('Escribe un nombre para la fecha.');
       return;
@@ -366,6 +365,7 @@ export function TaxReminders({ year, igtfAccountIds }: TaxRemindersProps) {
                 label="Nombre del vencimiento"
                 value={newLabel}
                 onChange={(event) => setNewLabel(event.target.value)}
+                maxLength={MAX_CUSTOM_TAX_DEADLINE_LABEL_LENGTH}
                 placeholder="Anticipo de ISLR"
               />
               <Input

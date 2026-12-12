@@ -224,6 +224,42 @@ describe('tax reminders migration', () => {
     );
   });
 
+  it('caps the deadline list a user can store', () => {
+    expect(readRemindersMigration()).toContain(
+      'CHECK (jsonb_array_length(custom_deadlines) <= 20)'
+    );
+  });
+
+  it('sends the claim and the notification in one service-role transaction', () => {
+    const migration = readRemindersMigration();
+
+    expect(migration).toContain(
+      'CREATE OR REPLACE FUNCTION public.send_tax_reminder('
+    );
+    expect(migration).toMatch(
+      /LANGUAGE plpgsql\s+SECURITY DEFINER\s+SET search_path = ''/
+    );
+    // Claim and notification share one transaction: a reminder already sent
+    // returns false and writes nothing.
+    expect(migration).toContain('ON CONFLICT');
+    expect(migration).toContain('RETURN false');
+    expect(migration).toMatch(
+      /REVOKE ALL ON FUNCTION public\.send_tax_reminder\([^)]*\) FROM PUBLIC, anon, authenticated;/
+    );
+    expect(migration).toMatch(
+      /GRANT EXECUTE ON FUNCTION public\.send_tax_reminder\([^)]*\) TO service_role;/
+    );
+  });
+
+  it('never writes the IGTF selection from the reminder save', () => {
+    const source = readFileSync(
+      join(process.cwd(), 'lib/taxes/reminders/persistence.ts'),
+      'utf8'
+    );
+
+    expect(source).not.toContain('igtf_account_ids');
+  });
+
   it('enforces one reminder claim per user and deadline', () => {
     const migration = readRemindersMigration();
 

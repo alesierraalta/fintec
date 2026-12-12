@@ -1,6 +1,8 @@
 import {
   ANNUAL_ISLR_RETURN_LABEL,
   DEFAULT_REMINDER_LEAD_DAYS,
+  MAX_CUSTOM_TAX_DEADLINES,
+  MAX_CUSTOM_TAX_DEADLINE_LABEL_LENGTH,
   MAX_REMINDER_LEAD_DAYS,
   TAX_PAGE_PATH,
   annualIslrDueDate,
@@ -283,6 +285,30 @@ describe('reminder settings', () => {
     });
 
     expect(normalized.declaredYears).toEqual([2027, 2026, 2025]);
+  });
+});
+
+describe('custom deadline limits', () => {
+  it('keeps at most twenty custom dates per user', () => {
+    const customDeadlines = Array.from({ length: 30 }, (_, index) => ({
+      id: `deadline-${index}`,
+      label: `Fecha ${index}`,
+      date: `2027-03-${String(index + 1).padStart(2, '0')}`,
+    }));
+
+    expect(
+      normalizeTaxReminderSettings({ customDeadlines }).customDeadlines
+    ).toHaveLength(MAX_CUSTOM_TAX_DEADLINES);
+  });
+
+  it('truncates a label longer than the stored limit', () => {
+    const [deadline] = normalizeTaxReminderSettings({
+      customDeadlines: [
+        { id: 'a', label: 'x'.repeat(200), date: '2027-03-05' },
+      ],
+    }).customDeadlines;
+
+    expect(deadline.label).toHaveLength(MAX_CUSTOM_TAX_DEADLINE_LABEL_LENGTH);
   });
 });
 

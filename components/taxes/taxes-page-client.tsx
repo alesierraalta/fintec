@@ -785,12 +785,7 @@ export function TaxesPageClient() {
         onChange={updateIslrSettings}
       />
 
-      <TaxReminders
-        year={year}
-        // The IGTF selection the page is showing, so the first save of the
-        // section cannot empty it (`null` = the row already holds a choice).
-        igtfAccountIds={savedAccountIds === null ? selection.accountIds : null}
-      />
+      <TaxReminders year={year} />
     </div>
   );
 }

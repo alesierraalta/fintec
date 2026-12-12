@@ -36,7 +36,7 @@ describe('TaxReminders', () => {
   });
 
   it('lists the next deadline with the days remaining', async () => {
-    render(<TaxReminders year={2026} igtfAccountIds={null} />);
+    render(<TaxReminders year={2026} />);
 
     expect(
       await screen.findByText('Declaración anual de ISLR')
@@ -46,7 +46,7 @@ describe('TaxReminders', () => {
   });
 
   it('marks the year as declared', async () => {
-    render(<TaxReminders year={2026} igtfAccountIds={null} />);
+    render(<TaxReminders year={2026} />);
 
     const toggle = await screen.findByLabelText('Ya declaré el ISLR de 2026');
     fireEvent.click(toggle);
@@ -54,8 +54,7 @@ describe('TaxReminders', () => {
     await waitFor(() => {
       expect(mockSave).toHaveBeenCalledWith(
         'user-1',
-        expect.objectContaining({ declaredYears: [2026] }),
-        null
+        expect.objectContaining({ declaredYears: [2026] })
       );
     });
     expect(
@@ -64,7 +63,7 @@ describe('TaxReminders', () => {
   });
 
   it('persists the lead days the user chose', async () => {
-    render(<TaxReminders year={2026} igtfAccountIds={null} />);
+    render(<TaxReminders year={2026} />);
 
     const input = await screen.findByLabelText(
       'Avisarme con días de anticipación'
@@ -75,14 +74,13 @@ describe('TaxReminders', () => {
     await waitFor(() => {
       expect(mockSave).toHaveBeenCalledWith(
         'user-1',
-        expect.objectContaining({ leadDays: 30 }),
-        null
+        expect.objectContaining({ leadDays: 30 })
       );
     });
   });
 
   it('adds a custom date', async () => {
-    render(<TaxReminders year={2026} igtfAccountIds={null} />);
+    render(<TaxReminders year={2026} />);
 
     fireEvent.change(await screen.findByLabelText('Nombre del vencimiento'), {
       target: { value: 'Anticipo de ISLR' },
@@ -102,27 +100,47 @@ describe('TaxReminders', () => {
               date: '2027-03-25',
             }),
           ],
-        }),
-        null
+        })
       );
     });
     // The date shows up in the upcoming list and in the configured dates list.
     expect(await screen.findAllByText('Anticipo de ISLR')).not.toHaveLength(0);
   });
 
-  it('forwards the IGTF selection it was given, so a first save keeps it', async () => {
-    render(
-      <TaxReminders year={2026} igtfAccountIds={['account-1', 'account-2']} />
-    );
+  it('never sends the IGTF selection, so a save cannot overwrite it', async () => {
+    render(<TaxReminders year={2026} />);
 
-    const toggle = await screen.findByLabelText('Ya declaré el ISLR de 2026');
-    fireEvent.click(toggle);
+    fireEvent.click(await screen.findByLabelText('Ya declaré el ISLR de 2026'));
 
-    await waitFor(() => {
-      expect(mockSave).toHaveBeenCalledWith('user-1', expect.anything(), [
-        'account-1',
-        'account-2',
-      ]);
+    await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1));
+    // The payload carries the reminder settings only: `igtf_account_ids` is not
+    // an argument, so a save can never replace the user's IGTF choice.
+    expect(mockSave.mock.calls[0]).toHaveLength(2);
+  });
+
+  it('rejects a 21st custom date with a Spanish message', async () => {
+    mockFetch.mockResolvedValue({
+      leadDays: 15,
+      customDeadlines: Array.from({ length: 20 }, (_, index) => ({
+        id: `deadline-${index}`,
+        label: `Fecha ${index}`,
+        date: '2027-04-10',
+      })),
+      declaredYears: [],
     });
+    render(<TaxReminders year={2026} />);
+
+    fireEvent.change(await screen.findByLabelText('Nombre del vencimiento'), {
+      target: { value: 'Anticipo de ISLR' },
+    });
+    fireEvent.change(screen.getByLabelText('Fecha del vencimiento'), {
+      target: { value: '2027-03-25' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar fecha' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Puedes guardar hasta 20 fechas'
+    );
+    expect(mockSave).not.toHaveBeenCalled();
   });
 });

@@ -35,3 +35,5 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
 });
 
 export const dynamic = 'force-dynamic';
+/** The paged run over every user needs more than the platform's default. */
+export const maxDuration = 60;

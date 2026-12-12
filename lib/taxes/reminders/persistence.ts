@@ -51,18 +51,15 @@ export async function fetchTaxReminderSettings(
 /**
  * Save the reminder settings.
  *
- * `tax_settings` is one row per user, so the first save of the section can be
- * this one. On that insert the columns that are not part of the payload take
- * their defaults, which would turn "the user never chose which accounts count
- * for IGTF" into "the user chose none" and empty the IGTF estimate (#160). The
- * caller therefore passes the IGTF selection it is showing (`null` = leave the
- * column alone, because the row and its choice already exist) — the same
- * contract as `saveIslrSettings` in `lib/taxes/tax-settings.ts`.
+ * The payload never carries the IGTF account selection: that column is NULL
+ * until the user makes an explicit IGTF choice (NULL = every non-VES account
+ * counts, see 20261212120000_tax_settings_islr.sql), so a reminder save leaves
+ * that choice untouched instead of overwriting it with a list this section
+ * never loaded.
  */
 export async function saveTaxReminderSettings(
   userId: string,
-  settings: TaxReminderSettings,
-  igtfAccountIds: readonly string[] | null
+  settings: TaxReminderSettings
 ): Promise<void> {
   const normalized = normalizeTaxReminderSettings(settings);
   const payload: Record<string, unknown> = {
@@ -72,9 +69,6 @@ export async function saveTaxReminderSettings(
     declared_years: normalized.declaredYears,
     updated_at: new Date().toISOString(),
   };
-  if (igtfAccountIds !== null) {
-    payload.igtf_account_ids = [...igtfAccountIds];
-  }
 
   const supabase = createClient();
   const { error } = await supabase

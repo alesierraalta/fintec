@@ -24,6 +24,14 @@ export const MIN_REMINDER_LEAD_DAYS = 1;
  */
 export const MAX_REMINDER_LEAD_DAYS = 90;
 
+/**
+ * Ceiling on the custom dates one user can store, and on the length of their
+ * label. It is what bounds the rows the shared cron writes per user
+ * (`20261213120000_tax_reminders.sql` enforces the same count).
+ */
+export const MAX_CUSTOM_TAX_DEADLINES = 20;
+export const MAX_CUSTOM_TAX_DEADLINE_LABEL_LENGTH = 80;
+
 const MS_PER_DAY = 86_400_000;
 const MONTH_NAMES_ES = [
   'enero',
@@ -178,10 +186,11 @@ function normalizeCustomDeadlines(value: unknown): CustomTaxDeadline[] {
     const id = candidate.id.trim();
     if (!id || seen.has(id)) continue;
 
-    const label =
+    const raw =
       typeof candidate.label === 'string'
         ? candidate.label.trim().replace(/\s+/g, ' ')
         : '';
+    const label = raw.slice(0, MAX_CUSTOM_TAX_DEADLINE_LABEL_LENGTH).trim();
     if (!label) continue;
     if (!isDayKey(candidate.date)) continue;
 
@@ -189,7 +198,11 @@ function normalizeCustomDeadlines(value: unknown): CustomTaxDeadline[] {
     deadlines.push({ id, label, date: candidate.date });
   }
 
-  return deadlines.sort((a, b) => a.date.localeCompare(b.date));
+  // A list longer than the cap is truncated, never rejected: an unusable stored
+  // row must not block the reminder.
+  return deadlines
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(0, MAX_CUSTOM_TAX_DEADLINES);
 }
 
 function normalizeDeclaredYears(value: unknown): number[] {

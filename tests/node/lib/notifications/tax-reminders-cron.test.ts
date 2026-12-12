@@ -1,116 +1,85 @@
 import { runTaxReminderCron } from '@/lib/notifications/tax-reminders';
 import { createServiceClient } from '@/lib/supabase/admin';
-import { createServerAppRepository } from '@/repositories/factory';
 
 jest.mock('@/lib/supabase/admin', () => ({
   createServiceClient: jest.fn(),
-}));
-
-jest.mock('@/repositories/factory', () => ({
-  createServerAppRepository: jest.fn(),
-}));
-
-jest.mock('@/lib/cache/request-context', () => ({
-  RequestContext: class RequestContext {
-    readonly userId: string;
-    constructor(userId: string) {
-      this.userId = userId;
-    }
-  },
 }));
 
 jest.mock('@/lib/utils/logger', () => ({
   logger: { info: jest.fn(), error: jest.fn(), warn: jest.fn() },
 }));
 
-interface FakeRow {
-  user_id: string;
-  deadline_key: string;
-  fiscal_year: number;
-  due_date: string;
-}
-
 interface FakeStoreOptions {
   users: string[];
   settings?: Array<Record<string, unknown>>;
-  /** Deadline keys already claimed by an earlier run. */
-  claimed?: string[];
+  /** Deadline keys an earlier run already sent; the RPC returns false for them. */
+  sent?: string[];
+  /** Make the settings read fail on every page. */
+  settingsError?: string;
+  /** Make the notification write fail inside the function. */
+  rpcError?: string;
 }
 
 /**
- * Minimal PostgREST look-alike for the three reads/writes the cron performs:
- * the user list, the reminder settings, and the claim on the reminder log.
- * `ignoreDuplicates` behaves like `ON CONFLICT DO NOTHING`: the claim returns
- * the row only when it was actually inserted.
+ * Minimal PostgREST look-alike for what the cron performs: two ordered, paged
+ * reads and the `send_tax_reminder` RPC. The RPC records its call only when the
+ * transaction would have committed, exactly like the real function.
  */
 function createFakeClient(options: FakeStoreOptions) {
-  const claimed = new Set(options.claimed ?? []);
-  const claimedRows: FakeRow[] = [];
-  const released: Array<{ user_id: string; deadline_key: string }> = [];
-  const queriedTables: string[] = [];
+  const sent = new Set(options.sent ?? []);
+  const rpcCalls: Array<Record<string, unknown>> = [];
+  const pagesRead: string[] = [];
+
+  function page(table: string, rows: unknown[], error?: string) {
+    const query = {
+      order: () => query,
+      range: async (from: number, to: number) => {
+        pagesRead.push(`${table}@${from}`);
+        if (error) return { data: null, error: { message: error } };
+        return { data: rows.slice(from, to + 1), error: null };
+      },
+    };
+    return query;
+  }
 
   const client = {
     from(table: string) {
-      queriedTables.push(table);
-
       if (table === 'users') {
         return {
-          select: async () => ({
-            data: options.users.map((id) => ({ id })),
-            error: null,
-          }),
+          select: () =>
+            page(
+              'users',
+              options.users.map((id) => ({ id }))
+            ),
         };
       }
-
       if (table === 'tax_settings') {
         return {
-          select: async () => ({ data: options.settings ?? [], error: null }),
+          select: () =>
+            page('tax_settings', options.settings ?? [], options.settingsError),
         };
       }
-
-      if (table === 'tax_reminder_log') {
-        return {
-          upsert: (row: FakeRow) => ({
-            select: async () => {
-              const key = `${row.user_id}:${row.deadline_key}`;
-              if (claimed.has(key)) {
-                return { data: [], error: null };
-              }
-              claimed.add(key);
-              claimedRows.push(row);
-              return {
-                data: [{ deadline_key: row.deadline_key }],
-                error: null,
-              };
-            },
-          }),
-          delete: () => ({
-            eq: (_column: string, userId: string) => ({
-              eq: async (_other: string, deadlineKey: string) => {
-                released.push({ user_id: userId, deadline_key: deadlineKey });
-                return { error: null };
-              },
-            }),
-          }),
-        };
-      }
-
       throw new Error(`Unexpected table ${table}`);
+    },
+    rpc: async (_name: string, params: Record<string, unknown>) => {
+      if (options.rpcError) {
+        return { data: null, error: { message: options.rpcError } };
+      }
+      const key = `${params.p_user_id}:${params.p_deadline_key}`;
+      if (sent.has(key)) return { data: false, error: null };
+      // Recorded only when the function would have committed the claim.
+      rpcCalls.push(params);
+      sent.add(key);
+      return { data: true, error: null };
     },
   };
 
-  return { client, claimedRows, released, queriedTables };
+  return { client, rpcCalls, pagesRead, sent };
 }
 
 describe('tax reminder cron', () => {
-  const mockCreate = jest.fn();
-
   beforeEach(() => {
     jest.clearAllMocks();
-    mockCreate.mockResolvedValue({});
-    (createServerAppRepository as jest.Mock).mockReturnValue({
-      notifications: { create: mockCreate },
-    });
   });
 
   function useStore(options: FakeStoreOptions) {
@@ -119,63 +88,77 @@ describe('tax reminder cron', () => {
     return store;
   }
 
-  it('reminds a user inside the lead window and claims the deadline', async () => {
+  it('sends one reminder inside the lead window with the atomic RPC', async () => {
     const store = useStore({ users: ['user-1'] });
 
     const result = await runTaxReminderCron({ today: '2027-03-20' });
 
-    expect(mockCreate).toHaveBeenCalledTimes(1);
-    const [userId, notification] = mockCreate.mock.calls[0];
-    expect(userId).toBe('user-1');
-    expect(notification.title).toContain('Declaración anual de ISLR');
-    expect(notification.title).toContain('11 días');
-    expect(notification.message).toContain('31 de marzo de 2027');
-    expect(notification.action_url).toBe('/taxes');
-
-    expect(store.claimedRows).toEqual([
+    expect(store.rpcCalls).toEqual([
       {
-        user_id: 'user-1',
-        deadline_key: 'islr-annual:2026',
-        fiscal_year: 2026,
-        due_date: '2027-03-31',
+        p_user_id: 'user-1',
+        p_deadline_key: 'islr-annual:2026',
+        p_fiscal_year: 2026,
+        p_due_date: '2027-03-31',
+        p_title: 'Declaración anual de ISLR: faltan 11 días',
+        p_message:
+          'Vence el 31 de marzo de 2027 (año fiscal 2026). Marca el año como declarado en Impuestos cuando presentes la declaración.',
+        p_type: 'info',
+        p_action_url: '/taxes',
       },
     ]);
     expect(result).toMatchObject({ today: '2027-03-20', sent: 1 });
   });
 
   it('never sends a second reminder for the same deadline and year', async () => {
-    // The second run sees the claim the first one wrote.
     const first = useStore({ users: ['user-1'] });
     await runTaxReminderCron({ today: '2027-03-20' });
-    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(first.rpcCalls).toHaveLength(1);
 
-    useStore({
+    // The second run finds the reminder already recorded by the function.
+    const second = useStore({
       users: ['user-1'],
-      claimed: first.claimedRows.map(
-        (row) => `${row.user_id}:${row.deadline_key}`
-      ),
+      sent: ['user-1:islr-annual:2026'],
     });
-    const second = await runTaxReminderCron({ today: '2027-03-21' });
+    const result = await runTaxReminderCron({ today: '2027-03-21' });
 
-    expect(mockCreate).toHaveBeenCalledTimes(1);
-    expect(second).toMatchObject({ sent: 0, alreadySent: 1 });
+    expect(second.rpcCalls).toHaveLength(0);
+    expect(result).toMatchObject({ sent: 0, alreadySent: 1 });
+  });
+
+  it('counts a failed send as failed and leaves nothing behind', async () => {
+    const failed = useStore({ users: ['user-1'], rpcError: 'insert failed' });
+
+    expect(await runTaxReminderCron({ today: '2027-03-20' })).toMatchObject({
+      sent: 0,
+      failed: 1,
+    });
+    expect([...failed.sent]).toEqual([]);
+
+    // Nothing was recorded, so the next daily run sends it exactly once.
+    const retried = useStore({ users: ['user-1'] });
+    expect(await runTaxReminderCron({ today: '2027-03-21' })).toMatchObject({
+      sent: 1,
+      failed: 0,
+    });
+    expect(retried.rpcCalls).toHaveLength(1);
   });
 
   it('falls back to the default lead days for a user without settings', async () => {
     useStore({ users: ['user-1', 'user-2'] });
     // 58 days before the March 31 deadline: outside the default 15-day window.
-    const far = await runTaxReminderCron({ today: '2027-02-01' });
-    expect(far).toMatchObject({ usersChecked: 2, sent: 0 });
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(await runTaxReminderCron({ today: '2027-02-01' })).toMatchObject({
+      usersChecked: 2,
+      sent: 0,
+    });
 
-    useStore({ users: ['user-1', 'user-2'] });
+    const store = useStore({ users: ['user-1', 'user-2'] });
     // 11 days before: inside the default 15-day window.
     await runTaxReminderCron({ today: '2027-03-20' });
-    expect(mockCreate).toHaveBeenCalledTimes(2);
+    expect(store.rpcCalls).toHaveLength(2);
   });
 
   it('honours the stored lead days and custom dates', async () => {
-    useStore({
+    const store = useStore({
       users: ['user-1'],
       settings: [
         {
@@ -189,16 +172,16 @@ describe('tax reminder cron', () => {
       ],
     });
 
-    // 49 days before the annual deadline (inside 45? no) but 10 days before the
+    // 49 days before the annual deadline (outside 45) but 10 days before the
     // custom date, which the same 45-day window covers.
     const result = await runTaxReminderCron({ today: '2027-01-31' });
 
     expect(result).toMatchObject({ sent: 1 });
-    expect(mockCreate.mock.calls[0][1].title).toContain('Anticipo de ISLR');
+    expect(String(store.rpcCalls[0].p_title)).toContain('Anticipo de ISLR');
   });
 
   it('sends nothing for a fiscal year the user already declared', async () => {
-    useStore({
+    const store = useStore({
       users: ['user-1'],
       settings: [
         {
@@ -210,27 +193,74 @@ describe('tax reminder cron', () => {
       ],
     });
 
-    const result = await runTaxReminderCron({ today: '2027-03-20' });
-
-    expect(mockCreate).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ sent: 0 });
+    expect(await runTaxReminderCron({ today: '2027-03-20' })).toMatchObject({
+      sent: 0,
+    });
+    expect(store.rpcCalls).toHaveLength(0);
   });
 
-  it('keeps reminding the other users when one notification fails', async () => {
-    mockCreate.mockImplementation(async (userId: string) => {
-      if (userId === 'user-1') throw new Error('insert failed');
-      return {};
+  it('sends at most twenty custom deadlines per user', async () => {
+    const store = useStore({
+      users: ['user-1'],
+      settings: [
+        {
+          user_id: 'user-1',
+          reminder_lead_days: 90,
+          custom_deadlines: Array.from({ length: 40 }, (_, index) => ({
+            id: `deadline-${index}`,
+            label: `Fecha ${index}`,
+            date: `2027-04-${String(index + 1).padStart(2, '0')}`,
+          })),
+          declared_years: [],
+        },
+      ],
     });
-    const store = useStore({ users: ['user-1', 'user-2'] });
+
+    await runTaxReminderCron({ today: '2027-03-20' });
+
+    const custom = store.rpcCalls.filter((call) =>
+      String(call.p_deadline_key).startsWith('custom:')
+    );
+    expect(custom).toHaveLength(20);
+  });
+
+  it('reads every page of users and settings', async () => {
+    const users = Array.from({ length: 1001 }, (_, index) => `user-${index}`);
+    const store = useStore({
+      users,
+      settings: users.map((id) => ({
+        user_id: id,
+        reminder_lead_days: 15,
+        custom_deadlines: [],
+        declared_years: id === 'user-1000' ? [2026] : [],
+      })),
+    });
 
     const result = await runTaxReminderCron({ today: '2027-03-20' });
 
-    expect(mockCreate).toHaveBeenCalledTimes(2);
-    expect(result).toMatchObject({ usersChecked: 2, sent: 1, failed: 1 });
-    // The claim of the failed reminder is released so a later run retries it
-    // instead of losing the reminder for good.
-    expect(store.released).toEqual([
-      { user_id: 'user-1', deadline_key: 'islr-annual:2026' },
+    // The declared year sits on the second page of settings: ignoring that page
+    // would fall back to defaults and remind a user whose return is filed.
+    expect(result).toMatchObject({ usersChecked: 1001, sent: 1000 });
+    expect(store.pagesRead).toEqual([
+      'users@0',
+      'users@1000',
+      'tax_settings@0',
+      'tax_settings@1000',
     ]);
+    expect(
+      store.rpcCalls.filter((call) => call.p_user_id === 'user-1000')
+    ).toHaveLength(0);
+  });
+
+  it('aborts the run when a settings page fails', async () => {
+    const store = useStore({
+      users: ['user-1'],
+      settingsError: 'connection reset',
+    });
+
+    await expect(runTaxReminderCron({ today: '2027-03-20' })).rejects.toThrow(
+      'connection reset'
+    );
+    expect(store.rpcCalls).toHaveLength(0);
   });
 });

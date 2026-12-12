@@ -7,15 +7,14 @@
 // `scripts/guardrails/check-rls-boundary.js`), exactly like the Gmail cron.
 //
 // Idempotency is enforced by the database, not by this loop: every reminder
-// first claims its `(user_id, deadline_key)` row in `public.tax_reminder_log`,
-// whose primary key is that pair. A second run — including a concurrent one —
-// gets no row back and therefore cannot create a second notification for the
-// same deadline and year. The key comes from `lib/taxes/reminders.ts`.
+// calls `send_tax_reminder`, which claims its `(user_id, deadline_key)` row in
+// `public.tax_reminder_log` and inserts the notification in one transaction. A
+// second run — including a concurrent one — gets `false` back and therefore
+// cannot create a second notification for the same deadline and year. A failed
+// call records nothing, so the next daily run retries it.
 
 import { type SupabaseClient } from '@supabase/supabase-js';
 import { createServiceClient } from '@/lib/supabase/admin';
-import { createServerAppRepository } from '@/repositories/factory';
-import { RequestContext } from '@/lib/cache/request-context';
 import { formatCaracasDayKey } from '@/lib/utils/date-key';
 import { logger } from '@/lib/utils/logger';
 import {
@@ -27,13 +26,14 @@ import {
 
 const USERS_TABLE = 'users';
 const TAX_SETTINGS_TABLE = 'tax_settings';
-const REMINDER_LOG_TABLE = 'tax_reminder_log';
+const SEND_REMINDER_FUNCTION = 'send_tax_reminder';
+
+/** PostgREST caps every response, so both reads are paged explicitly. */
+const PAGE_SIZE = 1000;
 
 /**
- * `tax_settings` and `tax_reminder_log` are newer than the generated Database
- * types, so the service client is used untyped for them. The notification
- * itself still goes through the repository, which is the only writer of
- * `notifications` in this codebase.
+ * `tax_settings` is newer than the generated Database types, so the service
+ * client is used untyped for it. The notification is written by the RPC.
  */
 type ReminderClient = SupabaseClient;
 
@@ -41,8 +41,7 @@ type ReminderClient = SupabaseClient;
 function untypedServiceClient(): ReminderClient {
   // SAFETY: `tax_settings` and `tax_reminder_log` are newer than the generated
   // `Database` types, so the typed client cannot name them. Only the table names
-  // and row shapes declared in this file are used through this client, and every
-  // `notifications` write still goes through the typed repository.
+  // and row shapes declared in this file are used through this client.
   return createServiceClient() as unknown as ReminderClient;
 }
 
@@ -51,7 +50,7 @@ export interface TaxReminderCronResult {
   today: string;
   usersChecked: number;
   sent: number;
-  /** Deadlines already claimed by an earlier run. */
+  /** Deadlines already sent by an earlier run. */
   alreadySent: number;
   failed: number;
 }
@@ -63,53 +62,61 @@ interface StoredTaxReminderSettings {
   declared_years?: number[] | null;
 }
 
+interface PageResult<T> {
+  data: T[] | null;
+  error: { message: string } | null;
+}
+
 /**
- * Claim one reminder. Returns true only when this run inserted the claim: the
- * `ignoreDuplicates` upsert is `ON CONFLICT DO NOTHING` on the log's primary
- * key, so a reminder that already went out returns no row.
+ * Read every row of one table, one ordered page at a time. A short page is the
+ * last one. A failed page aborts the run instead of silently leaving users out:
+ * a truncated user list skips people, and a truncated settings row would fall
+ * back to defaults and remind a year the user already declared.
  */
-async function claimReminder(
+async function readAllPages<T>(
+  what: string,
+  fetchPage: (from: number, to: number) => PromiseLike<PageResult<T>>
+): Promise<T[]> {
+  const rows: T[] = [];
+
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await fetchPage(from, from + PAGE_SIZE - 1);
+    if (error) {
+      throw new Error(`Could not read the ${what}: ${error.message}`);
+    }
+
+    const page = data ?? [];
+    rows.push(...page);
+    if (page.length < PAGE_SIZE) return rows;
+  }
+}
+
+/**
+ * Send one reminder atomically. True means this run sent it; false means the
+ * deadline was already sent and nothing was written.
+ */
+async function sendReminder(
   client: ReminderClient,
   userId: string,
   deadline: UpcomingTaxDeadline
 ): Promise<boolean> {
-  const { data, error } = await client
-    .from(REMINDER_LOG_TABLE)
-    .upsert(
-      {
-        user_id: userId,
-        deadline_key: deadline.key,
-        fiscal_year: deadline.fiscalYear,
-        due_date: deadline.dueDate,
-      },
-      { onConflict: 'user_id,deadline_key', ignoreDuplicates: true }
-    )
-    .select('deadline_key');
+  const notification = buildTaxReminderNotification(deadline);
+  const { data, error } = await client.rpc(SEND_REMINDER_FUNCTION, {
+    p_user_id: userId,
+    p_deadline_key: deadline.key,
+    p_fiscal_year: deadline.fiscalYear,
+    p_due_date: deadline.dueDate,
+    p_title: notification.title,
+    p_message: notification.message,
+    p_type: notification.type,
+    p_action_url: notification.action_url,
+  });
 
   if (error) {
-    throw new Error(`Could not claim the reminder: ${error.message}`);
+    throw new Error(`Could not send the reminder: ${error.message}`);
   }
 
-  return Array.isArray(data) && data.length > 0;
-}
-
-/** Give the claim back so a later run can retry a reminder that never went out. */
-async function releaseReminder(
-  client: ReminderClient,
-  userId: string,
-  deadlineKey: string
-): Promise<void> {
-  const { error } = await client
-    .from(REMINDER_LOG_TABLE)
-    .delete()
-    .eq('user_id', userId)
-    .eq('deadline_key', deadlineKey);
-
-  if (error) {
-    logger.error(
-      `Tax reminders: could not release ${deadlineKey} for user ${userId}: ${error.message}`
-    );
-  }
+  return data === true;
 }
 
 /**
@@ -130,28 +137,26 @@ export async function runTaxReminderCron(
     failed: 0,
   };
 
-  const { data: users, error: usersError } = await client
-    .from(USERS_TABLE)
-    .select('id');
-  if (usersError) {
-    throw new Error(`Could not list the users: ${usersError.message}`);
-  }
+  const users = await readAllPages<{ id: string }>('users', (from, to) =>
+    client.from(USERS_TABLE).select('id').order('id').range(from, to)
+  );
 
-  const { data: settingsRows, error: settingsError } = await client
-    .from(TAX_SETTINGS_TABLE)
-    .select('user_id, reminder_lead_days, custom_deadlines, declared_years');
-  if (settingsError) {
-    throw new Error(
-      `Could not read the tax settings: ${settingsError.message}`
-    );
-  }
+  const settingsRows = await readAllPages<StoredTaxReminderSettings>(
+    'tax settings',
+    (from, to) =>
+      client
+        .from(TAX_SETTINGS_TABLE)
+        .select('user_id, reminder_lead_days, custom_deadlines, declared_years')
+        .order('user_id')
+        .range(from, to)
+  );
 
   const settingsByUser = new Map<string, StoredTaxReminderSettings>();
-  for (const row of (settingsRows ?? []) as StoredTaxReminderSettings[]) {
+  for (const row of settingsRows) {
     settingsByUser.set(row.user_id, row);
   }
 
-  for (const user of (users ?? []) as Array<{ id: string }>) {
+  for (const user of users) {
     result.usersChecked += 1;
     const stored = settingsByUser.get(user.id);
     // A user who never opened the section still has to be reminded of the
@@ -163,37 +168,18 @@ export async function runTaxReminderCron(
     });
 
     try {
+      // The normalizer caps the custom dates at `MAX_CUSTOM_TAX_DEADLINES`, so
+      // one user's list can never make the shared run unbounded.
       const reminders = pendingReminders({ today, settings });
-      if (reminders.length === 0) continue;
-
-      const repository = createServerAppRepository({
-        supabase: client,
-        requestContext: new RequestContext(user.id),
-      });
 
       for (const deadline of reminders) {
-        if (!(await claimReminder(client, user.id, deadline))) {
-          result.alreadySent += 1;
-          continue;
-        }
-
-        try {
-          await repository.notifications.create(
-            user.id,
-            buildTaxReminderNotification(deadline)
-          );
+        if (await sendReminder(client, user.id, deadline)) {
           result.sent += 1;
           logger.info(
             `Tax reminders: ${deadline.key} (${deadline.dueDate}) sent to user ${user.id}`
           );
-        } catch (error) {
-          result.failed += 1;
-          await releaseReminder(client, user.id, deadline.key);
-          logger.error(
-            `Tax reminders: could not notify ${deadline.key} to user ${user.id}: ${
-              error instanceof Error ? error.message : String(error)
-            }`
-          );
+        } else {
+          result.alreadySent += 1;
         }
       }
     } catch (error) {

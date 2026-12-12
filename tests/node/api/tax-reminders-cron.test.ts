@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { GET } from '@/app/api/cron/tax-reminders/route';
+import { GET, maxDuration } from '@/app/api/cron/tax-reminders/route';
 import { runTaxReminderCron } from '@/lib/notifications/tax-reminders';
 
 jest.mock('@/lib/notifications/tax-reminders', () => ({
@@ -60,5 +60,9 @@ describe('tax reminders cron route', () => {
       data: { sent: 1 },
       error: null,
     });
+  });
+
+  it('bounds the run so the platform keeps the job alive', () => {
+    expect(maxDuration).toBe(60);
   });
 });

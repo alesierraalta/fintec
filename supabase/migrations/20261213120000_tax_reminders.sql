@@ -40,6 +40,14 @@ ALTER TABLE public.tax_settings
   ADD CONSTRAINT tax_settings_custom_deadlines_check
   CHECK (jsonb_typeof(custom_deadlines) = 'array');
 
+-- El tope acota lo que el cron compartido escribe por usuario: sin el, una
+-- lista enorme se convierte en escrituras y notificaciones sin limite.
+ALTER TABLE public.tax_settings
+  DROP CONSTRAINT IF EXISTS tax_settings_custom_deadlines_count_check;
+ALTER TABLE public.tax_settings
+  ADD CONSTRAINT tax_settings_custom_deadlines_count_check
+  CHECK (jsonb_array_length(custom_deadlines) <= 20);
+
 COMMENT ON COLUMN public.tax_settings.reminder_lead_days IS
   'Dias de anticipacion del recordatorio de vencimientos fiscales (1 a 90).';
 COMMENT ON COLUMN public.tax_settings.custom_deadlines IS
@@ -47,10 +55,9 @@ COMMENT ON COLUMN public.tax_settings.custom_deadlines IS
 COMMENT ON COLUMN public.tax_settings.declared_years IS
   'Anios fiscales ya declarados: sus recordatorios quedan resueltos.';
 
--- One row per (owner, deadline). PRIMARY KEY is the dedupe rule itself: the
--- cron claims a reminder with an ON CONFLICT DO NOTHING upsert on this pair, so
--- two runs — even concurrent ones — cannot both create a notification for the
--- same deadline and year.
+-- One row per (owner, deadline). PRIMARY KEY is the dedupe rule itself, so two
+-- runs — even concurrent ones — cannot both create a notification for the same
+-- deadline and year.
 CREATE TABLE IF NOT EXISTS public.tax_reminder_log (
   user_id uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
   -- Stable key built by lib/taxes/reminders.ts, e.g. 'islr-annual:2026' or
@@ -71,5 +78,46 @@ ALTER TABLE public.tax_reminder_log ENABLE ROW LEVEL SECURITY;
 
 COMMENT ON TABLE public.tax_reminder_log IS
   'Recordatorios de vencimientos fiscales ya enviados (clave unica por usuario y vencimiento).';
+
+-- Reclamo y aviso en una sola transaccion: si el envio falla no queda reclamo
+-- huerfano (el proximo dia reintenta) y si el aviso se escribe, el reclamo ya
+-- existe (no hay aviso duplicado). Devuelve true solo si esta corrida lo envio.
+CREATE OR REPLACE FUNCTION public.send_tax_reminder(
+  p_user_id uuid,
+  p_deadline_key text,
+  p_fiscal_year integer,
+  p_due_date date,
+  p_title text,
+  p_message text,
+  p_type text,
+  p_action_url text
+) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_claimed boolean;
+BEGIN
+  INSERT INTO public.tax_reminder_log (user_id, deadline_key, fiscal_year, due_date)
+  VALUES (p_user_id, p_deadline_key, p_fiscal_year, p_due_date)
+  ON CONFLICT ON CONSTRAINT tax_reminder_log_pkey DO NOTHING
+  RETURNING true INTO v_claimed;
+
+  IF v_claimed IS NOT TRUE THEN
+    RETURN false;
+  END IF;
+
+  INSERT INTO public.notifications (user_id, title, message, type, action_url, is_read)
+  VALUES (p_user_id, p_title, p_message, p_type, p_action_url, false);
+
+  RETURN true;
+END;
+$$;
+
+-- Solo el cron (service_role): ninguna sesion de usuario puede marcar avisos
+-- como enviados ni escribir notificaciones ajenas por esta via.
+REVOKE ALL ON FUNCTION public.send_tax_reminder(uuid, text, integer, date, text, text, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.send_tax_reminder(uuid, text, integer, date, text, text, text, text) TO service_role;
 
 COMMIT;
