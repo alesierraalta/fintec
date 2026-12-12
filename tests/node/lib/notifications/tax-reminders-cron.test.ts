@@ -14,24 +14,30 @@ interface FakeStoreOptions {
   settings?: Array<Record<string, unknown>>;
   /** Deadline keys an earlier run already sent; the RPC returns false for them. */
   sent?: string[];
+  /** Rows an earlier run already logged in `tax_reminder_log`. */
+  logged?: Array<Record<string, unknown>>;
   /** Make the settings read fail on every page. */
   settingsError?: string;
   /** Make the notification write fail inside the function. */
   rpcError?: string;
+  /** Make the notification write fail for these deadline keys only. */
+  failKeys?: string[];
 }
 
 /**
- * Minimal PostgREST look-alike for what the cron performs: two ordered, paged
+ * Minimal PostgREST look-alike for what the cron performs: three ordered, paged
  * reads and the `send_tax_reminder` RPC. The RPC records its call only when the
  * transaction would have committed, exactly like the real function.
  */
 function createFakeClient(options: FakeStoreOptions) {
   const sent = new Set(options.sent ?? []);
   const rpcCalls: Array<Record<string, unknown>> = [];
+  const rpcAttempts: string[] = [];
   const pagesRead: string[] = [];
 
   function page(table: string, rows: unknown[], error?: string) {
     const query = {
+      in: () => query,
       order: () => query,
       range: async (from: number, to: number) => {
         pagesRead.push(`${table}@${from}`);
@@ -59,11 +65,20 @@ function createFakeClient(options: FakeStoreOptions) {
             page('tax_settings', options.settings ?? [], options.settingsError),
         };
       }
+      if (table === 'tax_reminder_log') {
+        return {
+          select: () => page('tax_reminder_log', options.logged ?? []),
+        };
+      }
       throw new Error(`Unexpected table ${table}`);
     },
     rpc: async (_name: string, params: Record<string, unknown>) => {
+      rpcAttempts.push(`${params.p_user_id}:${params.p_deadline_key}`);
       if (options.rpcError) {
         return { data: null, error: { message: options.rpcError } };
+      }
+      if (options.failKeys?.includes(String(params.p_deadline_key))) {
+        return { data: null, error: { message: 'insert failed' } };
       }
       const key = `${params.p_user_id}:${params.p_deadline_key}`;
       if (sent.has(key)) return { data: false, error: null };
@@ -74,7 +89,7 @@ function createFakeClient(options: FakeStoreOptions) {
     },
   };
 
-  return { client, rpcCalls, pagesRead, sent };
+  return { client, rpcCalls, rpcAttempts, pagesRead, sent };
 }
 
 describe('tax reminder cron', () => {
@@ -246,10 +261,42 @@ describe('tax reminder cron', () => {
       'users@1000',
       'tax_settings@0',
       'tax_settings@1000',
+      'tax_reminder_log@0',
     ]);
     expect(
       store.rpcCalls.filter((call) => call.p_user_id === 'user-1000')
     ).toHaveLength(0);
+  });
+
+  it('skips a logged reminder without an RPC and keeps the rest of the user', async () => {
+    const store = useStore({
+      users: ['user-1', 'user-2'],
+      logged: [{ user_id: 'user-1', deadline_key: 'islr-annual:2026' }],
+      // One failing deadline must not skip this user's other deadlines.
+      failKeys: ['islr-annual:2026'],
+      settings: [
+        {
+          user_id: 'user-2',
+          reminder_lead_days: 15,
+          custom_deadlines: [
+            { id: 'advance', label: 'Anticipo de ISLR', date: '2027-03-25' },
+          ],
+          declared_years: [],
+        },
+      ],
+    });
+
+    const result = await runTaxReminderCron({ today: '2027-03-20' });
+
+    // The logged reminder costs no RPC at all, not even a rejected claim.
+    expect(store.rpcAttempts.filter((key) => key.startsWith('user-1'))).toEqual(
+      []
+    );
+    // The second pending deadline of the same user is still sent.
+    expect(store.rpcCalls.map((call) => call.p_deadline_key)).toEqual([
+      'custom:advance:2027-03-25',
+    ]);
+    expect(result).toMatchObject({ sent: 1, alreadySent: 1, failed: 1 });
   });
 
   it('aborts the run when a settings page fails', async () => {

@@ -5,8 +5,10 @@ import {
   saveTaxReminderSettings,
 } from '@/lib/taxes/reminders/persistence';
 
+const mockAuth = { userId: 'user-1' };
+
 jest.mock('@/hooks/use-auth', () => ({
-  useAuth: () => ({ user: { id: 'user-1' }, baseCurrency: 'USD' }),
+  useAuth: () => ({ user: { id: mockAuth.userId }, baseCurrency: 'USD' }),
 }));
 
 jest.mock('@/lib/taxes/reminders/persistence', () => ({
@@ -21,6 +23,7 @@ describe('TaxReminders', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.useFakeTimers();
+    mockAuth.userId = 'user-1';
     // 08:00 in Caracas on 2027-03-20: 11 days before the March 31 deadline.
     jest.setSystemTime(new Date('2027-03-20T12:00:00.000Z'));
     mockFetch.mockResolvedValue({
@@ -116,6 +119,31 @@ describe('TaxReminders', () => {
     // The payload carries the reminder settings only: `igtf_account_ids` is not
     // an argument, so a save can never replace the user's IGTF choice.
     expect(mockSave.mock.calls[0]).toHaveLength(2);
+  });
+
+  it('does not show or save the previous user settings while the next load is pending', async () => {
+    mockFetch.mockResolvedValueOnce({
+      leadDays: 15,
+      customDeadlines: [
+        { id: 'advance', label: 'Anticipo de ISLR', date: '2027-04-10' },
+      ],
+      declaredYears: [],
+    });
+    // The next user's settings never arrive: their row is still being read.
+    mockFetch.mockReturnValueOnce(new Promise(() => {}));
+
+    const { rerender } = render(<TaxReminders year={2026} />);
+    expect(await screen.findAllByText('Anticipo de ISLR')).not.toHaveLength(0);
+
+    mockAuth.userId = 'user-2';
+    rerender(<TaxReminders year={2026} />);
+
+    // The previous user's custom date must be gone, not merely stale.
+    expect(screen.queryAllByText('Anticipo de ISLR')).toHaveLength(0);
+    expect(
+      screen.getByText('Cargando tus recordatorios...')
+    ).toBeInTheDocument();
+    expect(mockSave).not.toHaveBeenCalled();
   });
 
   it('rejects a 21st custom date with a Spanish message', async () => {

@@ -62,7 +62,9 @@ export function TaxReminders({ year }: TaxRemindersProps) {
   const [settings, setSettings] = useState<TaxReminderSettings>(
     defaultTaxReminderSettings
   );
-  const [loaded, setLoaded] = useState(false);
+  /** The user whose settings `settings` holds, so nothing leaks across users. */
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const loaded = loadedFor !== null && loadedFor === userId;
   const [loadError, setLoadError] = useState<string | null>(null);
   const [leadDaysDraft, setLeadDaysDraft] = useState(
     String(DEFAULT_REMINDER_LEAD_DAYS)
@@ -76,7 +78,18 @@ export function TaxReminders({ year }: TaxRemindersProps) {
   const today = useMemo(() => formatCaracasDayKey(new Date()), []);
 
   useEffect(() => {
+    // A different user must never see the previous user's deadlines, drafts or
+    // error while their own settings are still loading, so the previous state
+    // is dropped before the fetch starts.
+    setSettings(defaultTaxReminderSettings);
+    setLeadDaysDraft(String(DEFAULT_REMINDER_LEAD_DAYS));
+    setNewLabel('');
+    setNewDate('');
+    setFormError(null);
+    setLoadError(null);
+    setLoadedFor(null);
     if (!userId) return;
+
     let cancelled = false;
 
     fetchTaxReminderSettings(userId)
@@ -93,7 +106,7 @@ export function TaxReminders({ year }: TaxRemindersProps) {
         setLoadError('No pudimos cargar tus recordatorios.');
       })
       .finally(() => {
-        if (!cancelled) setLoaded(true);
+        if (!cancelled) setLoadedFor(userId);
       });
 
     return () => {
@@ -103,9 +116,11 @@ export function TaxReminders({ year }: TaxRemindersProps) {
 
   const persist = useCallback(
     (next: TaxReminderSettings) => {
+      // Only settings loaded for this user may be saved, never a stale default.
+      if (!userId || !loaded) return;
+
       setSettings(next);
       setLeadDaysDraft(String(next.leadDays));
-      if (!userId) return;
 
       // Every write carries the whole settings object, so one successful save
       // repairs any earlier failure.
@@ -115,7 +130,7 @@ export function TaxReminders({ year }: TaxRemindersProps) {
           toast.error('No se pudieron guardar tus recordatorios');
         });
     },
-    [userId]
+    [loaded, userId]
   );
 
   const toggleDeclaredYear = useCallback(

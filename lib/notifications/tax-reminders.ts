@@ -26,10 +26,14 @@ import {
 
 const USERS_TABLE = 'users';
 const TAX_SETTINGS_TABLE = 'tax_settings';
+const TAX_REMINDER_LOG_TABLE = 'tax_reminder_log';
 const SEND_REMINDER_FUNCTION = 'send_tax_reminder';
 
-/** PostgREST caps every response, so both reads are paged explicitly. */
+/** PostgREST caps every response, so every read is paged explicitly. */
 const PAGE_SIZE = 1000;
+
+/** Bounded parallelism: the route has 60 seconds and each send is one RPC. */
+const SEND_CONCURRENCY = 10;
 
 /**
  * `tax_settings` is newer than the generated Database types, so the service
@@ -62,6 +66,16 @@ interface StoredTaxReminderSettings {
   declared_years?: number[] | null;
 }
 
+interface PendingTaxReminder {
+  userId: string;
+  deadline: UpcomingTaxDeadline;
+}
+
+/** The log's primary key, flattened into one comparable string. */
+function reminderLogKey(userId: string, deadlineKey: string): string {
+  return `${userId}:${deadlineKey}`;
+}
+
 interface PageResult<T> {
   data: T[] | null;
   error: { message: string } | null;
@@ -89,6 +103,31 @@ async function readAllPages<T>(
     rows.push(...page);
     if (page.length < PAGE_SIZE) return rows;
   }
+}
+
+/** The keys an earlier run already logged; a sent reminder costs no RPC. */
+async function readSentReminderKeys(
+  client: ReminderClient,
+  fiscalYears: readonly number[]
+): Promise<Set<string>> {
+  const years = Array.from(new Set(fiscalYears)).sort((a, b) => a - b);
+  if (years.length === 0) return new Set();
+
+  const rows = await readAllPages<{ user_id: string; deadline_key: string }>(
+    'tax reminder log',
+    (from, to) =>
+      client
+        .from(TAX_REMINDER_LOG_TABLE)
+        .select('user_id, deadline_key')
+        .in('fiscal_year', years)
+        .order('user_id')
+        .order('deadline_key')
+        .range(from, to)
+  );
+
+  return new Set(
+    rows.map((row) => reminderLogKey(row.user_id, row.deadline_key))
+  );
 }
 
 /**
@@ -156,6 +195,8 @@ export async function runTaxReminderCron(
     settingsByUser.set(row.user_id, row);
   }
 
+  const pending: PendingTaxReminder[] = [];
+
   for (const user of users) {
     result.usersChecked += 1;
     const stored = settingsByUser.get(user.id);
@@ -170,17 +211,8 @@ export async function runTaxReminderCron(
     try {
       // The normalizer caps the custom dates at `MAX_CUSTOM_TAX_DEADLINES`, so
       // one user's list can never make the shared run unbounded.
-      const reminders = pendingReminders({ today, settings });
-
-      for (const deadline of reminders) {
-        if (await sendReminder(client, user.id, deadline)) {
-          result.sent += 1;
-          logger.info(
-            `Tax reminders: ${deadline.key} (${deadline.dueDate}) sent to user ${user.id}`
-          );
-        } else {
-          result.alreadySent += 1;
-        }
+      for (const deadline of pendingReminders({ today, settings })) {
+        pending.push({ userId: user.id, deadline });
       }
     } catch (error) {
       result.failed += 1;
@@ -190,6 +222,44 @@ export async function runTaxReminderCron(
         }`
       );
     }
+  }
+
+  // Only the fiscal years this run touches are read: the log read stays bounded.
+  const sentKeys = await readSentReminderKeys(
+    client,
+    pending.map((item) => item.deadline.fiscalYear)
+  );
+
+  const toSend = pending.filter((item) => {
+    const logged = sentKeys.has(reminderLogKey(item.userId, item.deadline.key));
+    if (logged) result.alreadySent += 1;
+    return !logged;
+  });
+
+  async function sendOne({ userId, deadline }: PendingTaxReminder) {
+    try {
+      if (await sendReminder(client, userId, deadline)) {
+        result.sent += 1;
+        logger.info(
+          `Tax reminders: ${deadline.key} (${deadline.dueDate}) sent to user ${userId}`
+        );
+      } else {
+        // A concurrent run claimed it first; nothing was written twice.
+        result.alreadySent += 1;
+      }
+    } catch (error) {
+      // One failed deadline must not skip this user's other deadlines.
+      result.failed += 1;
+      logger.error(
+        `Tax reminders: user ${userId} deadline ${deadline.key} failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+  }
+
+  for (let from = 0; from < toSend.length; from += SEND_CONCURRENCY) {
+    await Promise.all(toSend.slice(from, from + SEND_CONCURRENCY).map(sendOne));
   }
 
   return result;
