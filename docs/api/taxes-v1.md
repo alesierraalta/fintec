@@ -225,7 +225,8 @@ bolívares, minus the desgravamen, Tarifa N° 1 and the rebajas.
 - Incomes are converted per transaction: a VES row uses its stored amount; with
   a VES base currency a foreign row uses its stored base amount; otherwise the
   app's own rate for that currency and date is used (the last one published on
-  or before the date).
+  or before the date, including the ones published before January, so a January
+  income converts with the previous year's last rate).
 - An income whose rate is unknown is **disclosed and excluded**
   (`missingRateCount`, `missingRateBaseMinor`), never counted as zero.
   `rateDataAvailable: false` says the year's rates could not be read at all.
@@ -260,13 +261,15 @@ untouched.
 
 ## Errors
 
-| Status | Code                 | When                                                           |
-| ------ | -------------------- | -------------------------------------------------------------- |
-| `400`  | `VALIDATION_ERROR`   | `year` is not four digits, unknown parameter                   |
-| `401`  | `AUTH_ERROR`         | missing, malformed or revoked token                            |
-| `403`  | `INSUFFICIENT_SCOPE` | token without the `read` scope                                 |
-| `500`  | `INTERNAL_ERROR`     | unexpected failure, including an unreadable `tax_settings` row |
+| Status | Code                 | When                                                                      |
+| ------ | -------------------- | ------------------------------------------------------------------------- |
+| `400`  | `VALIDATION_ERROR`   | `year` is not four digits, unknown parameter                              |
+| `401`  | `AUTH_ERROR`         | missing, malformed or revoked token                                       |
+| `403`  | `INSUFFICIENT_SCOPE` | token without the `read` scope                                            |
+| `500`  | `INTERNAL_ERROR`     | unexpected failure, including an unreadable `tax_settings` or `users` row |
 
 A failing `tax_settings` read is an error rather than a silent default: answering
 with defaults would report a UT value and an account selection the user never
-chose.
+chose. The same holds for `users.base_currency`: USD is the default only when the
+profile was read and stores no usable code, never when the read itself failed,
+because that would label a VES or EUR user's amounts as dollars.

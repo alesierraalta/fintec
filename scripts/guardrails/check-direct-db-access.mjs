@@ -50,12 +50,31 @@ const ALLOWED_FILES = new Set([
   // The tax API needs the token owner's base currency to label every estimate;
   // the users-profile repository exposes no read.
   'lib/taxes/server/tax-data.ts',
+  // The tax API reads the token owner's `tax_settings` row (the same data the
+  // page reads in the browser) and cannot use the client module in a route
+  // handler; the service role bypasses RLS, so the explicit `user_id` in the
+  // query is what enforces ownership.
+  'lib/taxes/server/tax-settings.ts',
+  // The «Impuestos» page reads and writes its own `tax_settings` row with the
+  // browser client; RLS gates every statement by `auth.uid() = user_id`.
+  'lib/taxes/tax-settings.ts',
+  'lib/taxes/reminders/persistence.ts',
+  // The daily tax-reminder cron runs without a session: it reads one user's
+  // settings and reminder log by explicit id and claims each reminder through
+  // the `send_tax_reminder` RPC (same shape as the Gmail cron).
+  'lib/notifications/tax-reminders.ts',
   // Legal acceptance routes
   'app/api/legal/acceptance/route.ts',
   'lib/legal/user-data.ts',
 ]);
 
-const DB_CALL_PATTERNS = [/\.from\(\s*['"`]/g, /\.rpc\(\s*['"`]/g];
+const DB_CALL_PATTERNS = [
+  /\.from\(\s*['"`]/g,
+  /\.rpc\(\s*['"`]/g,
+  // A table name held in a constant (`.from(TABLE)`) is the same direct read;
+  // matching only a literal quoted name would let it through.
+  /\.from\(\s*[A-Z][A-Z0-9_]*\s*\)/g,
+];
 
 function toRelative(filePath) {
   return filePath.replaceAll('\\', '/');

@@ -210,6 +210,16 @@ describe('GET /api/v1/taxes/summary', () => {
     });
   });
 
+  it('fails the request when the base currency cannot be read', async () => {
+    backend.failUserReads(true);
+
+    const response = await GET(summaryRequest());
+    const payload = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(payload.error.code).toBe('INTERNAL_ERROR');
+  });
+
   it('states the base, the grouping rule and the estimate notice', async () => {
     const response = await GET(summaryRequest());
     const payload = await response.json();

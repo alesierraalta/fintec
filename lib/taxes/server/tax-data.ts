@@ -77,28 +77,30 @@ async function fetchAllTransactions(
   }
 }
 
-/** The owner's base currency (`users.base_currency`), defaulting to USD. */
+/**
+ * The owner's base currency (`users.base_currency`). USD is the default only
+ * when the profile was read and stores no usable code; a failed read is an
+ * error, never a silent dollar label for a VES or EUR user.
+ */
 export async function loadBaseCurrencyCode(
   supabase: SupabaseClient,
   userId: string
 ): Promise<string> {
-  try {
-    const { data, error } = await supabase
-      .from('users')
-      .select('base_currency')
-      .eq('id', userId)
-      .single();
+  const { data, error } = await supabase
+    .from('users')
+    .select('base_currency')
+    .eq('id', userId)
+    .single();
 
-    if (error) return DEFAULT_BASE_CURRENCY_CODE;
-
-    const code = (data as { base_currency?: string | null } | null)
-      ?.base_currency;
-    return typeof code === 'string' && code.trim()
-      ? code.trim().toUpperCase()
-      : DEFAULT_BASE_CURRENCY_CODE;
-  } catch {
-    return DEFAULT_BASE_CURRENCY_CODE;
+  if (error) {
+    throw new Error(`Could not load the base currency: ${error.message}`);
   }
+
+  const code = (data as { base_currency?: string | null } | null)
+    ?.base_currency;
+  return typeof code === 'string' && code.trim()
+    ? code.trim().toUpperCase()
+    : DEFAULT_BASE_CURRENCY_CODE;
 }
 
 export interface TaxSummaryData {
@@ -208,8 +210,11 @@ export async function loadIslrEstimate(
   ]);
   const settings = serverSettings.islr;
 
+  // The conversion takes the last rate published on or before each income
+  // date, so a January income needs the rates published before the fiscal year
+  // started; the year's own range would leave it without one.
   const rateRead = await context.repository.exchangeRates
-    .findByDateRange(range.dateFrom, range.dateTo)
+    .findByDateRange(`${year - 1}-12-01`, range.dateTo)
     .then((rows) => ({ rows, ok: true }))
     .catch(() => ({ rows: [] as ExchangeRate[], ok: false }));
 

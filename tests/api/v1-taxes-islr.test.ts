@@ -238,6 +238,34 @@ describe('GET /api/v1/taxes/islr', () => {
     expect(payload.data.income.missingRateBaseMinor).toBe(10_600);
   });
 
+  it('converts a January income with the last rate published before the year', async () => {
+    primeBackend(
+      createFakeTaxBackend({
+        'user-a': {
+          baseCurrencyCode: 'USD',
+          accounts: [accountRow('account-usd', 'USD')],
+          transactions: [
+            transactionRow({
+              id: 'jan-2',
+              date: '2026-01-02',
+              type: income,
+              accountId: 'account-usd',
+              amountMinor: 100_000,
+              amountBaseMinor: 100_000,
+            }),
+          ],
+          rates: [rateRow('USD', 'VES', 40, '2025-12-30')],
+        },
+      })
+    );
+
+    const response = await GET(islrRequest());
+    const payload = await response.json();
+
+    expect(payload.data.income.totalVesMinor).toBe(4_000_000);
+    expect(payload.data.income.missingRateCount).toBe(0);
+  });
+
   it('answers an honest empty year when there is no income', async () => {
     const response = await GET(islrRequest('?year=2019'));
     const payload = await response.json();
@@ -260,7 +288,7 @@ describe('GET /api/v1/taxes/islr', () => {
       dateTo: '2026-12-31',
     });
     expect(backend.calls.rateReads).toEqual([
-      { dateFrom: '2026-01-01', dateTo: '2026-12-31' },
+      { dateFrom: '2025-12-01', dateTo: '2026-12-31' },
     ]);
   });
 

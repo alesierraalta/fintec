@@ -38,6 +38,8 @@ export interface FakeTaxBackend {
   scopeTo: (userId: string | null) => void;
   /** Clears the recorded reads between tests. */
   resetCalls: () => void;
+  /** Makes the owner-scoped `users` read fail, as a broken profile read does. */
+  failUserReads: (fail: boolean) => void;
   calls: {
     accountReads: string[];
     categoryReads: number;
@@ -100,6 +102,7 @@ export function createFakeTaxBackend(
   users: Record<string, FakeTaxUser>
 ): FakeTaxBackend {
   let scopedUserId: string | null = null;
+  let userReadFails = false;
 
   const calls: FakeTaxBackend['calls'] = {
     accountReads: [],
@@ -186,6 +189,9 @@ export function createFakeTaxBackend(
         if (!user) return { data: null, error: null };
 
         if (table === 'users') {
+          if (userReadFails) {
+            return { data: null, error: { message: 'users read failed' } };
+          }
           return {
             data: { base_currency: user.baseCurrencyCode },
             error: null,
@@ -217,7 +223,11 @@ export function createFakeTaxBackend(
     repository,
     supabase,
     calls,
+    failUserReads: (fail: boolean) => {
+      userReadFails = fail;
+    },
     resetCalls: () => {
+      userReadFails = false;
       calls.accountReads.length = 0;
       calls.categoryReads = 0;
       calls.transactionReads.length = 0;
