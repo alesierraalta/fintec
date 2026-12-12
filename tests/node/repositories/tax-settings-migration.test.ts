@@ -163,6 +163,16 @@ describe('tax settings ISLR migration', () => {
     expect(migration).toContain('CHECK (islr_ut_value_minor > 0)');
   });
 
+  it('leaves the IGTF choice NULL until the user makes one', () => {
+    const migration = readIslrMigration();
+
+    // NULL is the implicit default; an ISLR-only save must not insert '{}'.
+    expect(migration).toContain('ALTER COLUMN igtf_account_ids DROP NOT NULL');
+    expect(migration).toContain(
+      'ALTER COLUMN igtf_account_ids SET DEFAULT NULL'
+    );
+  });
+
   it('creates no policy: the columns inherit owner-only access', () => {
     const islrMigration = readIslrMigration();
 

@@ -103,17 +103,14 @@ export async function saveIgtfAccountIds(
 /**
  * Save the ISLR settings.
  *
- * `tax_settings` is one row per user. On the first insert the columns that are
- * not part of the payload take their defaults, which would turn "the user never
- * chose which accounts count for IGTF" into "the user chose none" and empty the
- * IGTF estimate. The caller therefore passes the IGTF selection it is showing
- * (`null` = leave the column alone, because the row and its choice already
- * exist).
+ * The payload never carries `igtf_account_ids`: the column is NULL until the
+ * user makes an explicit IGTF choice (NULL = every non-VES account counts, see
+ * 20261212120000_tax_settings_islr.sql), so an ISLR-only save leaves that
+ * choice untouched instead of freezing today's list or an unloaded one.
  */
 export async function saveIslrSettings(
   userId: string,
-  settings: IslrSettings,
-  igtfAccountIds: readonly string[] | null
+  settings: IslrSettings
 ): Promise<void> {
   const normalized = normalizeIslrSettings(settings);
   const payload: Record<string, unknown> = {
@@ -128,9 +125,6 @@ export async function saveIslrSettings(
     ],
     updated_at: new Date().toISOString(),
   };
-  if (igtfAccountIds !== null) {
-    payload.igtf_account_ids = [...igtfAccountIds];
-  }
 
   const supabase = createClient();
   const { error } = await supabase

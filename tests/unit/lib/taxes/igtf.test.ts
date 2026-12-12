@@ -7,6 +7,11 @@ import {
   type IgtfAccountLike,
   type IgtfTransactionLike,
 } from '@/lib/taxes/igtf';
+import { defaultIslrSettings } from '@/lib/taxes/islr';
+import { saveIgtfAccountIds, saveIslrSettings } from '@/lib/taxes/tax-settings';
+import { createClient } from '@/lib/supabase/client';
+
+jest.mock('@/lib/supabase/client', () => ({ createClient: jest.fn() }));
 
 const accounts: IgtfAccountLike[] = [
   { id: 'acc-usd', currencyCode: 'USD' },
@@ -95,6 +100,38 @@ describe('resolveIgtfAccountSelection', () => {
     expect(
       resolveIgtfAccountSelection({ accounts, savedAccountIds: [] })
     ).toEqual({ accountIds: [], isDefault: false });
+  });
+
+  it('covers an account added after an ISLR-only save (NULL is the default)', () => {
+    const later = [...accounts, { id: 'acc-eur', currencyCode: 'EUR' }];
+    expect(
+      resolveIgtfAccountSelection({ accounts: later, savedAccountIds: null })
+    ).toMatchObject({
+      accountIds: ['acc-usd', 'acc-usdt', 'acc-eur'],
+      isDefault: true,
+    });
+  });
+});
+
+describe('saving the tax settings row', () => {
+  const upsert = jest.fn().mockResolvedValue({ error: null });
+
+  beforeEach(() => {
+    upsert.mockClear();
+    (createClient as jest.Mock).mockReturnValue({
+      from: jest.fn(() => ({ upsert })),
+    });
+  });
+
+  it('writes only the ISLR columns, never igtf_account_ids', async () => {
+    // An ISLR-only save must not freeze the implicit default into a snapshot.
+    await saveIslrSettings('user-1', defaultIslrSettings());
+    expect(upsert.mock.calls[0][0]).not.toHaveProperty('igtf_account_ids');
+  });
+
+  it('persists an explicit empty IGTF choice as empty, not as the default', async () => {
+    await saveIgtfAccountIds('user-1', []);
+    expect(upsert.mock.calls[0][0]).toMatchObject({ igtf_account_ids: [] });
   });
 });
 

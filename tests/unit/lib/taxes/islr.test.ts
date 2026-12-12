@@ -276,22 +276,29 @@ describe('calculateIslr rebates', () => {
 });
 
 describe('calculateIslr filing obligation', () => {
-  it('requires a return above 1.000 UT of income (Art. 80)', () => {
-    const atThreshold = calculateIslr({
-      incomeVesMinor: 1000 * UT_MINOR,
+  const verdictAt = (incomeVesMinor: number) =>
+    calculateIslr({
+      incomeVesMinor,
       utValueMinor: UT_MINOR,
       deductionMode: 'unico',
       familyLoads: 0,
-    });
-    const above = calculateIslr({
-      incomeVesMinor: 1000 * UT_MINOR + 1,
-      utValueMinor: UT_MINOR,
-      deductionMode: 'unico',
-      familyLoads: 0,
-    });
+    }).filingVerdict;
 
-    expect(atThreshold.mustFile).toBe(false);
-    expect(above.mustFile).toBe(true);
+  it('never turns gross income above 1.000 UT into a proven obligation', () => {
+    // Art. 80: 1.000 UT is a net-enrichment threshold. A resident with 1.100
+    // UT of gross income and the 774 UT desgravamen único has 326 UT of net
+    // enrichment, so an obligation is not proven.
+    expect(verdictAt(1_100 * UT_MINOR)).toBe('may_need_to_file');
+  });
+
+  it('finds no obligation up to 1.000 UT of gross income', () => {
+    expect(verdictAt(1_000 * UT_MINOR)).toBe('not_required');
+    expect(verdictAt(1_000 * UT_MINOR + 1)).toBe('may_need_to_file');
+  });
+
+  it('requires a return above 1.500 UT of gross income', () => {
+    expect(verdictAt(1_500 * UT_MINOR)).toBe('may_need_to_file');
+    expect(verdictAt(1_500 * UT_MINOR + 1)).toBe('must_file');
   });
 
   it('uses the configured UT value for the threshold', () => {
@@ -302,8 +309,12 @@ describe('calculateIslr filing obligation', () => {
     };
 
     // Bs 43.000,00 is exactly 1.000 UT at Bs 43,00 and 2.000 UT at Bs 21,50.
-    expect(calculateIslr({ ...base, utValueMinor: 4300 }).mustFile).toBe(false);
-    expect(calculateIslr({ ...base, utValueMinor: 2150 }).mustFile).toBe(true);
+    expect(calculateIslr({ ...base, utValueMinor: 4300 }).filingVerdict).toBe(
+      'not_required'
+    );
+    expect(calculateIslr({ ...base, utValueMinor: 2150 }).filingVerdict).toBe(
+      'must_file'
+    );
 
     const result = calculateIslr({
       incomeVesMinor: 43_000_000,
@@ -313,7 +324,7 @@ describe('calculateIslr filing obligation', () => {
     });
 
     expect(result.rentaGravableUtText).toBe('9.226,0000');
-    expect(result.mustFile).toBe(true);
+    expect(result.filingVerdict).toBe('must_file');
   });
 
   it('reports the filing thresholds in UT', () => {
@@ -340,7 +351,7 @@ describe('calculateIslr filing obligation', () => {
 
     expect(result.hasIncome).toBe(false);
     expect(result.impuestoAPagarVesMinor).toBe(0);
-    expect(result.mustFile).toBe(false);
+    expect(result.filingVerdict).toBe('not_required');
   });
 
   it('rejects a UT value that is not a positive integer in minor units', () => {

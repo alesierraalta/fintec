@@ -29,6 +29,14 @@ ALTER TABLE public.tax_settings
   ADD COLUMN IF NOT EXISTS islr_excluded_income_ids uuid[] NOT NULL DEFAULT '{}'::uuid[],
   ADD COLUMN IF NOT EXISTS islr_excluded_income_category_ids uuid[] NOT NULL DEFAULT '{}'::uuid[];
 
+-- The IGTF choice becomes nullable. NULL means "the user never chose", the
+-- documented implicit default (every non-VES account counts, including the ones
+-- added later); without it an ISLR-only save inserts the NOT NULL default '{}'
+-- and silently empties the IGTF estimate. An explicit '{}' stays explicit.
+ALTER TABLE public.tax_settings
+  ALTER COLUMN igtf_account_ids DROP NOT NULL,
+  ALTER COLUMN igtf_account_ids SET DEFAULT NULL;
+
 -- Constraints are dropped first so the migration can be re-applied.
 ALTER TABLE public.tax_settings
   DROP CONSTRAINT IF EXISTS tax_settings_islr_deduction_mode_check;

@@ -345,19 +345,17 @@ export function TaxesPageClient() {
       setIslrSettings(next);
       if (!userId) return;
 
-      // Every write carries the whole settings object, so one successful save
-      // repairs any earlier failure. Chaining keeps the writes in the order the
-      // user made them: two concurrent upserts could otherwise land inverted
-      // and persist an older choice.
-      const igtfAccountIds =
-        savedAccountIds === null ? selection.accountIds : null;
+      // Every write carries the whole ISLR settings object, so one successful
+      // save repairs any earlier failure. Chaining keeps the writes in the
+      // order the user made them: two concurrent upserts could otherwise land
+      // inverted and persist an older choice. The IGTF choice is never here.
       islrSaveChain.current = islrSaveChain.current
-        .then(() => saveIslrSettings(userId, next, igtfAccountIds))
+        .then(() => saveIslrSettings(userId, next))
         .catch(() => {
           toast.error('No se pudo guardar tu configuración de ISLR');
         });
     },
-    [savedAccountIds, selection.accountIds, userId]
+    [userId]
   );
 
   const summary = useMemo(

@@ -145,6 +145,10 @@ export interface IslrBreakdownStep {
   note?: string;
 }
 
+/** Art. 80 outcome. Only `must_file` is proven by the data FinTec has. */
+export type IslrFilingVerdict =
+  'must_file' | 'may_need_to_file' | 'not_required';
+
 export interface IslrResult {
   hasIncome: boolean;
   utValueMinor: number;
@@ -159,7 +163,7 @@ export interface IslrResult {
   rebajasUt: number;
   rebajasVesMinor: number;
   impuestoAPagarVesMinor: number;
-  mustFile: boolean;
+  filingVerdict: IslrFilingVerdict;
   filingThresholdUt: { enriquecimientoNeto: number; ingresosBrutos: number };
   steps: IslrBreakdownStep[];
 }
@@ -381,6 +385,19 @@ export function selectIncludedIncomes<
   });
 }
 
+/** Art. 80 verdict from the gross income, which is all FinTec knows. */
+function filingVerdictFor(
+  incomeVesMinor: number,
+  utValueMinor: number
+): IslrFilingVerdict {
+  if (incomeVesMinor > ISLR_RULES.declaracionIngresosBrutosUt * utValueMinor) {
+    return 'must_file';
+  }
+  const exceedsNet =
+    incomeVesMinor > ISLR_RULES.declaracionEnriquecimientoNetoUt * utValueMinor;
+  return exceedsNet ? 'may_need_to_file' : 'not_required';
+}
+
 export function calculateIslr(input: {
   incomeVesMinor: number;
   utValueMinor: number;
@@ -437,17 +454,14 @@ export function calculateIslr(input: {
   );
 
   // Art. 80: filing is due above 1.000 UT of net enrichment or 1.500 UT of
-  // gross income. FinTec does not know the activity costs that separate gross
-  // from net, so both tests use the converted income and the lower threshold
-  // governs — the conservative reading.
+  // gross income. FinTec knows only the gross income, so only a gross income
+  // above 1.500 UT proves the obligation; between 1.000 and 1.500 UT it depends
+  // on the net enrichment, which this estimate cannot know.
   const filingThresholdUt = {
     enriquecimientoNeto: ISLR_RULES.declaracionEnriquecimientoNetoUt,
     ingresosBrutos: ISLR_RULES.declaracionIngresosBrutosUt,
   };
-  const mustFile =
-    incomeVesMinor >
-      filingThresholdUt.enriquecimientoNeto * input.utValueMinor ||
-    incomeVesMinor > filingThresholdUt.ingresosBrutos * input.utValueMinor;
+  const filingVerdict = filingVerdictFor(incomeVesMinor, input.utValueMinor);
 
   const rentaGravableUtText = formatUtAmount(
     rentaGravableVesMinor,
@@ -520,7 +534,7 @@ export function calculateIslr(input: {
     rebajasUt,
     rebajasVesMinor,
     impuestoAPagarVesMinor,
-    mustFile,
+    filingVerdict,
     filingThresholdUt,
     steps,
   };

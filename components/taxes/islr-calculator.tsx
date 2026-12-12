@@ -18,12 +18,25 @@ import {
   ISLR_RULES,
   type DetailedDeductionKey,
   type IncomeConversion,
+  type IslrFilingVerdict,
   type IslrResult,
   type IslrSettings,
 } from '@/lib/taxes/islr';
 import type { Category, Transaction } from '@/types';
 
 const UNCATEGORIZED_GROUP = '__sin_categoria__';
+
+// The estimate cannot see the activity costs, so it never promises an
+// obligation it cannot prove: 1.000 UT is a net-enrichment threshold, not a
+// gross-income one.
+const FILING_VERDICT_COPY: Record<IslrFilingVerdict, string> = {
+  must_file:
+    'Por tus ingresos brutos del año superas las 1.500 UT del artículo 80, así que debes presentar la declaración anual de rentas ante el SENIAT.',
+  may_need_to_file:
+    'Tus ingresos brutos están entre 1.000 y 1.500 UT. Debes declarar solo si tu enriquecimiento neto —ingresos menos los costos de tu actividad— supera 1.000 UT; con sueldos u otros ingresos sin costos suele superarlo, pero confírmalo antes de declarar.',
+  not_required:
+    'Con estos ingresos no superas el umbral del artículo 80, así que no estarías obligado a declarar. Si tu empleador te retuvo ISLR, declarar puede devolverte ese dinero.',
+};
 
 export interface IslrCalculatorProps {
   year: number;
@@ -538,9 +551,7 @@ export function IslrCalculator({
                   aria-hidden="true"
                 />
                 <span>
-                  {result.mustFile
-                    ? 'Por tus ingresos del año superas el umbral del artículo 80, así que debes presentar la declaración anual de rentas ante el SENIAT.'
-                    : 'Con estos ingresos no superas el umbral del artículo 80, así que no estarías obligado a declarar. Si tu empleador te retuvo ISLR, declarar puede devolverte ese dinero.'}
+                  {FILING_VERDICT_COPY[result.filingVerdict]}
                   <span className="mt-1 block text-xs text-text-muted">
                     {`Umbral: más de ${result.filingThresholdUt.enriquecimientoNeto} UT de enriquecimiento neto o más de ${result.filingThresholdUt.ingresosBrutos} UT de ingresos brutos.`}
                   </span>
