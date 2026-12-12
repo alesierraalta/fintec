@@ -51,6 +51,15 @@ describe('tax reminders cron route', () => {
     expect(mockRun).not.toHaveBeenCalled();
   });
 
+  it('rejects every request when CRON_SECRET is not configured', async () => {
+    delete process.env.CRON_SECRET;
+
+    const response = await GET(request('Bearer undefined'));
+
+    expect(response.status).toBe(401);
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
   it('runs the reminder job with the cron secret', async () => {
     const response = await GET(request('Bearer cron-secret'));
 

@@ -255,6 +255,14 @@ describe('GET /api/v1/taxes/summary', () => {
     });
   });
 
+  it('checks the token with the read scope', async () => {
+    const request = summaryRequest();
+
+    await GET(request);
+
+    expect(mockRequireToken).toHaveBeenCalledWith(request, 'read');
+  });
+
   it('reports an honest empty year instead of an invented zero', async () => {
     const response = await GET(summaryRequest('?year=2019'));
     const payload = await response.json();

@@ -244,6 +244,14 @@ describe('GET /api/v1/taxes/igtf', () => {
     });
   });
 
+  it('checks the token with the read scope', async () => {
+    const request = igtfRequest();
+
+    await GET(request);
+
+    expect(mockRequireToken).toHaveBeenCalledWith(request, 'read');
+  });
+
   it('rejects a year that is not a four-digit fiscal year', async () => {
     const response = await GET(igtfRequest('?year=nope'));
     const payload = await response.json();

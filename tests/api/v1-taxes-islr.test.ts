@@ -292,6 +292,14 @@ describe('GET /api/v1/taxes/islr', () => {
     ]);
   });
 
+  it('checks the token with the read scope', async () => {
+    const request = islrRequest();
+
+    await GET(request);
+
+    expect(mockRequireToken).toHaveBeenCalledWith(request, 'read');
+  });
+
   it('rejects a year that is not a four-digit fiscal year', async () => {
     const response = await GET(islrRequest('?year=26'));
     const payload = await response.json();
