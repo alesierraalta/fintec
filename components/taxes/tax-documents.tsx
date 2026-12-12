@@ -113,6 +113,11 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
     id: 0,
     key: '',
   });
+  /**
+   * `${userId}:${year}` on screen right now: a completion that arrives after
+   * the year changed belongs to a list nobody is showing.
+   */
+  const shownListKey = useRef('');
 
   const currencyOptions = useMemo(() => {
     const codes = Array.from(new Set(['VES', baseCurrencyCode]));
@@ -123,10 +128,14 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
     async (fiscalYear: number) => {
       if (!userId) return;
       const key = `${userId}:${fiscalYear}`;
+      // A late caller (an upload from the previous year) must not become the
+      // newest request of the year now on screen.
+      if (key !== shownListKey.current) return;
       const id = documentsRequest.current.id + 1;
       documentsRequest.current = { id, key };
       // Only the newest request for the shown user and year may land.
       const isCurrent = () =>
+        shownListKey.current === key &&
         documentsRequest.current.id === id &&
         documentsRequest.current.key === key;
       try {
@@ -143,6 +152,7 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
   );
 
   useEffect(() => {
+    shownListKey.current = `${userId}:${year}`;
     if (!userId) return;
     let cancelled = false;
 
@@ -233,11 +243,16 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
     }
 
     setFileError(null);
+    const key = `${userId}:${year}`;
     setUploading(true);
     try {
       await uploadTaxDocument({ userId, fiscalYear: year, kind, file });
-      setFile(null);
-      await loadDocuments(year);
+      // The upload belongs to a year the user has already left: refreshing the
+      // list would show that year's papers over the ones now on screen.
+      if (shownListKey.current === key) {
+        setFile(null);
+        await loadDocuments(year);
+      }
       toast.success('Papel subido');
     } catch {
       toast.error('No se pudo subir el papel');
@@ -262,15 +277,19 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
     if (!pendingDelete) return;
 
     const target = pendingDelete;
+    const key = shownListKey.current;
     setDeleting(true);
     try {
       await deleteTaxDocument({
         id: target.id,
         storagePath: target.storagePath,
       });
-      setDocuments((current) =>
-        current.filter((document) => document.id !== target.id)
-      );
+      // The list on screen may be another year's now: it never held this paper.
+      if (shownListKey.current === key) {
+        setDocuments((current) =>
+          current.filter((document) => document.id !== target.id)
+        );
+      }
       setPendingDelete(null);
       toast.success('Papel eliminado');
     } catch {

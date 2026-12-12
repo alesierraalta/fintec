@@ -336,4 +336,40 @@ describe('TaxDocuments', () => {
     expect(screen.queryByText('papel-2025.pdf')).not.toBeInTheDocument();
     expect(screen.getByText('papel-2026.pdf')).toBeInTheDocument();
   });
+
+  it("keeps the shown year's papers when an upload from the previous year finishes", async () => {
+    const upload = deferred<void>();
+    mockUpload.mockImplementationOnce(() => upload.promise);
+    mockFetchDocuments.mockImplementation((_userId: string, year: number) =>
+      Promise.resolve([
+        { ...storedDocument, fiscalYear: year, fileName: `papel-${year}.pdf` },
+      ])
+    );
+
+    const { rerender } = render(<TaxDocuments year={2026} />);
+    expect(await screen.findByText('papel-2026.pdf')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Papel de la declaración'), {
+      target: {
+        files: [
+          new File(['%PDF'], 'retencion.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Subir papel' }));
+    await waitFor(() => expect(mockUpload).toHaveBeenCalled());
+
+    rerender(<TaxDocuments year={2025} />);
+    expect(await screen.findByText('papel-2025.pdf')).toBeInTheDocument();
+
+    const fetches = mockFetchDocuments.mock.calls.length;
+    await act(async () => {
+      upload.resolve();
+    });
+
+    // The finished upload belongs to the year that is no longer shown.
+    expect(screen.getByText('papel-2025.pdf')).toBeInTheDocument();
+    expect(screen.queryByText('papel-2026.pdf')).not.toBeInTheDocument();
+    expect(mockFetchDocuments).toHaveBeenCalledTimes(fetches);
+  });
 });
