@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -14,7 +15,10 @@ import {
   saveTaxDeclarationSummary,
   uploadTaxDocument,
 } from '@/lib/taxes/documents/persistence';
-import { emptyDeclarationSummary } from '@/lib/taxes/documents';
+import {
+  emptyDeclarationSummary,
+  type TaxDeclarationSummary,
+} from '@/lib/taxes/documents';
 
 jest.mock('@/hooks/use-auth', () => ({
   useAuth: () => ({ user: { id: 'user-1' }, baseCurrency: 'USD' }),
@@ -49,6 +53,21 @@ const storedDocument = {
   createdAt: '2027-03-15T12:00:00.000Z',
 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/** The summary is editable only once the shown year's load succeeded. */
+async function enabledSaveButton(): Promise<HTMLElement> {
+  const button = screen.getByRole('button', { name: 'Guardar resumen' });
+  await waitFor(() => expect(button).toBeEnabled());
+  return button;
+}
+
 describe('TaxDocuments', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -74,7 +93,8 @@ describe('TaxDocuments', () => {
   it('saves the summary as exact minor units and leaves the IGTF selection alone', async () => {
     render(<TaxDocuments year={2026} />);
 
-    fireEvent.change(await screen.findByLabelText('Monto declarado'), {
+    const save = await enabledSaveButton();
+    fireEvent.change(screen.getByLabelText('Monto declarado'), {
       target: { value: '1.234,56' },
     });
     fireEvent.change(screen.getByLabelText('Monto pagado'), {
@@ -86,7 +106,7 @@ describe('TaxDocuments', () => {
     fireEvent.change(screen.getByLabelText('Notas'), {
       target: { value: 'Presentada en el SENIAT' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar resumen' }));
+    fireEvent.click(save);
 
     await waitFor(() => {
       expect(mockSaveSummary).toHaveBeenCalledWith('user-1', {
@@ -106,10 +126,11 @@ describe('TaxDocuments', () => {
   it('reports an amount it cannot read instead of saving a guess', async () => {
     render(<TaxDocuments year={2026} />);
 
-    fireEvent.change(await screen.findByLabelText('Monto declarado'), {
+    const save = await enabledSaveButton();
+    fireEvent.change(screen.getByLabelText('Monto declarado'), {
       target: { value: 'mil' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar resumen' }));
+    fireEvent.click(save);
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Escribe un monto válido'
@@ -239,8 +260,80 @@ describe('TaxDocuments', () => {
       'No pudimos cargar tus papeles.'
     );
     // The summary form is still usable: the failure was the document list.
+    expect(await enabledSaveButton()).toBeEnabled();
+  });
+
+  it('refuses to save while the summary is loading or after it failed', async () => {
+    mockFetchSummary.mockReturnValueOnce(
+      deferred<TaxDeclarationSummary>().promise
+    );
+    const pending = render(<TaxDocuments year={2026} />);
+
+    const save = screen.getByRole('button', { name: 'Guardar resumen' });
+    // A pending load leaves no draft worth saving: saving it would upsert the
+    // initial empty summary over the row the user already stored.
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(mockSaveSummary).not.toHaveBeenCalled();
+    pending.unmount();
+
+    mockFetchSummary.mockRejectedValueOnce(new Error('boom'));
+    render(<TaxDocuments year={2026} />);
+
+    expect(
+      await screen.findByText('No pudimos cargar el resumen de tu declaración.')
+    ).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: 'Guardar resumen' })
-    ).toBeEnabled();
+    ).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar resumen' }));
+    expect(mockSaveSummary).not.toHaveBeenCalled();
+  });
+
+  it('drops the loaded draft when the year changes', async () => {
+    mockFetchSummary.mockResolvedValue({
+      fiscalYear: 2026,
+      declaredAmountMinor: 123456,
+      paidAmountMinor: null,
+      currency: 'VES',
+      filedOn: null,
+      notes: 'Borrador',
+    });
+
+    const { rerender } = render(<TaxDocuments year={2026} />);
+    expect(await screen.findByDisplayValue('1234,56')).toBeInTheDocument();
+
+    mockFetchSummary.mockReturnValueOnce(
+      deferred<TaxDeclarationSummary>().promise
+    );
+    rerender(<TaxDocuments year={2025} />);
+
+    // The previous year's draft must not be saved with the new year.
+    expect(screen.getByLabelText('Monto declarado')).toHaveValue('');
+    expect(
+      screen.getByRole('button', { name: 'Guardar resumen' })
+    ).toBeDisabled();
+  });
+
+  it("never shows another year's papers when an older load resolves last", async () => {
+    const stale = deferred<unknown[]>();
+    mockFetchDocuments.mockImplementationOnce(() => stale.promise);
+    mockFetchDocuments.mockResolvedValue([
+      { ...storedDocument, id: 'doc-2026', fileName: 'papel-2026.pdf' },
+    ]);
+
+    const { rerender } = render(<TaxDocuments year={2025} />);
+    rerender(<TaxDocuments year={2026} />);
+
+    expect(await screen.findByText('papel-2026.pdf')).toBeInTheDocument();
+
+    await act(async () => {
+      stale.resolve([
+        { ...storedDocument, id: 'doc-2025', fileName: 'papel-2025.pdf' },
+      ]);
+    });
+
+    expect(screen.queryByText('papel-2025.pdf')).not.toBeInTheDocument();
+    expect(screen.getByText('papel-2026.pdf')).toBeInTheDocument();
   });
 });

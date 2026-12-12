@@ -14,14 +14,26 @@
 --
 -- Why there is no trigger keeping `tax_settings.declared_years` in sync: that
 -- flag is what the reminders (#162) read, and `tax_settings` is one row per
--- user whose `igtf_account_ids` column is NOT NULL DEFAULT '{}'. A trigger
--- creating that row on the first filed summary would write the empty default
--- — "the user chose no accounts" — and silently empty the IGTF estimate
--- (#160). Only the client knows the selection it is showing, so the merge of
--- the declared year happens next to the summary write, in
--- `lib/taxes/documents/persistence.ts`.
+-- user whose `igtf_account_ids` column is nullable with no default. NULL means
+-- "the user never chose": the implicit default of the IGTF estimate (#160),
+-- where every non-VES account counts. The empty selection '{}' means the user
+-- picked no accounts and would empty that estimate. A trigger creating the row
+-- on the first filed summary would have to guess that selection, so the merge
+-- of the declared year happens next to the summary write, in
+-- `lib/taxes/documents/persistence.ts`, which never writes the column.
 
 BEGIN;
+
+-- ---------------------------------------------------------------------------
+-- The summary save relies on `igtf_account_ids` being nullable: an insert
+-- without it must mean "no choice yet", never "no accounts".
+-- `20261212120000_tax_settings_islr.sql` already makes it so; repeating the
+-- idempotent ALTER here keeps that guarantee independent of the order in which
+-- both migrations are applied (#163 review R1-002).
+-- ---------------------------------------------------------------------------
+ALTER TABLE public.tax_settings
+  ALTER COLUMN igtf_account_ids DROP NOT NULL,
+  ALTER COLUMN igtf_account_ids SET DEFAULT NULL;
 
 -- ---------------------------------------------------------------------------
 -- Storage: private `tax-documents` bucket.

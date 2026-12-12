@@ -202,6 +202,20 @@ describe('tax documents migration', () => {
     }
   });
 
+  it('relies on a nullable IGTF selection, never on the empty default', () => {
+    const migration = readMigration();
+
+    // A summary save omits `igtf_account_ids`. With the original
+    // NOT NULL DEFAULT '{}' that insert means "the user selected no
+    // accounts" and silently empties the IGTF estimate (#160); NULL means
+    // "never chose", i.e. every non-VES account counts.
+    expect(migration).toContain('ALTER COLUMN igtf_account_ids DROP NOT NULL');
+    expect(migration).toContain(
+      'ALTER COLUMN igtf_account_ids SET DEFAULT NULL'
+    );
+    expect(migration).not.toMatch(/igtf_account_ids uuid\[\] NOT NULL/);
+  });
+
   it('is applied later than the reminders migration', () => {
     // The pre-commit hook sorts by filename; a version that is not newer than
     // 20261213120000 would never run on a database that already has it.

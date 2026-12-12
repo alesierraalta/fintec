@@ -85,6 +85,14 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
   );
   const [documents, setDocuments] = useState<TaxDocument[]>([]);
   const [loaded, setLoaded] = useState(false);
+  /**
+   * `${userId}:${year}` of the summary that actually loaded. Only that draft
+   * may be saved: while a load is pending or after it failed the fields still
+   * hold defaults, and saving them would upsert over the stored row.
+   */
+  const [loadedSummaryKey, setLoadedSummaryKey] = useState<string | null>(null);
+  /** The shown summary loaded for this very user and year. */
+  const summaryReady = loadedSummaryKey === `${userId}:${year}`;
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [documentsError, setDocumentsError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -97,6 +105,14 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
   const [deleting, setDeleting] = useState(false);
   /** Ordering guard: two concurrent summary writes could land inverted. */
   const saveChain = useRef<Promise<unknown>>(Promise.resolve());
+  /**
+   * Ordering guard for the list: an overlapping load (first render, upload,
+   * year change) must not replace the list with another year's papers.
+   */
+  const documentsRequest = useRef<{ id: number; key: string }>({
+    id: 0,
+    key: '',
+  });
 
   const currencyOptions = useMemo(() => {
     const codes = Array.from(new Set(['VES', baseCurrencyCode]));
@@ -106,10 +122,20 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
   const loadDocuments = useCallback(
     async (fiscalYear: number) => {
       if (!userId) return;
+      const key = `${userId}:${fiscalYear}`;
+      const id = documentsRequest.current.id + 1;
+      documentsRequest.current = { id, key };
+      // Only the newest request for the shown user and year may land.
+      const isCurrent = () =>
+        documentsRequest.current.id === id &&
+        documentsRequest.current.key === key;
       try {
-        setDocuments(await fetchTaxDocuments(userId, fiscalYear));
+        const next = await fetchTaxDocuments(userId, fiscalYear);
+        if (!isCurrent()) return;
+        setDocuments(next);
         setDocumentsError(null);
       } catch {
+        if (!isCurrent()) return;
         setDocumentsError('No pudimos cargar tus papeles.');
       }
     },
@@ -121,8 +147,14 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
     let cancelled = false;
 
     setLoaded(false);
+    setLoadedSummaryKey(null);
     setSummaryError(null);
     setDocumentsError(null);
+    // A new user or year owns a new draft and a new list: the previous ones
+    // belong to another fiscal year and must never be shown or saved here.
+    setSummary(emptyDeclarationSummary(year));
+    setDraft(draftFromSummary(emptyDeclarationSummary(year)));
+    setDocuments([]);
 
     // The summary and the list are loaded independently: a failure in one must
     // not blank the other.
@@ -131,6 +163,7 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
         if (cancelled) return;
         setSummary(stored);
         setDraft(draftFromSummary(stored));
+        setLoadedSummaryKey(`${userId}:${year}`);
       })
       .catch(() => {
         if (cancelled) return;
@@ -154,7 +187,7 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
   }, []);
 
   const saveSummary = useCallback(() => {
-    if (!userId) return;
+    if (!userId || !summaryReady) return;
 
     const { summary: next, errors } = parseDeclarationSummaryDraft(year, draft);
     if (!next) {
@@ -180,7 +213,7 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
       .finally(() => {
         setSaving(false);
       });
-  }, [draft, userId, year]);
+  }, [draft, summaryReady, userId, year]);
 
   const upload = useCallback(async () => {
     if (!userId) return;
@@ -278,7 +311,7 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
         </p>
       )}
 
-      <fieldset className="mt-4" disabled={saving}>
+      <fieldset className="mt-4" disabled={saving || !summaryReady}>
         <legend className="text-sm font-medium text-text-primary">
           Resumen de la declaración de {year}
         </legend>
@@ -345,7 +378,7 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
           <button
             type="button"
             onClick={saveSummary}
-            disabled={saving || !userId}
+            disabled={saving || !userId || !summaryReady}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-primary/90 disabled:opacity-60"
           >
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
