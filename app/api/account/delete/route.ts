@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/admin';
-import { purgeUserData } from '@/lib/legal/user-data';
+import { purgeUserData, purgeUserTaxDocuments } from '@/lib/legal/user-data';
 import { logger } from '@/lib/utils/logger';
 
 /** Typed confirmation required to proceed; guards against accidental calls. */
@@ -40,6 +40,27 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       { error: 'Confirmation text does not match. Operation cancelled.' },
       { status: 400 }
+    );
+  }
+
+  try {
+    // Files first: the private tax receipts do not cascade with the rows, and
+    // the rows are what the page needs to try again. If the bucket cannot be
+    // emptied the request must say so instead of reporting an erasure that
+    // left the papers in storage.
+    await purgeUserTaxDocuments(supabase, user.id);
+  } catch (error) {
+    logger.error('Failed to delete tax document files', {
+      userId: user.id,
+      error,
+    });
+    return NextResponse.json(
+      {
+        success: false,
+        error:
+          'Your account was not deleted: the tax documents could not be removed. Try again or contact support.',
+      },
+      { status: 500 }
     );
   }
 

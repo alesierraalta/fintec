@@ -1,7 +1,7 @@
 import { POST } from '@/app/api/account/delete/route';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/admin';
-import { purgeUserData } from '@/lib/legal/user-data';
+import { purgeUserData, purgeUserTaxDocuments } from '@/lib/legal/user-data';
 
 jest.mock('@/lib/supabase/server', () => ({
   createClient: jest.fn(),
@@ -13,6 +13,7 @@ jest.mock('@/lib/supabase/admin', () => ({
 
 jest.mock('@/lib/legal/user-data', () => ({
   purgeUserData: jest.fn(),
+  purgeUserTaxDocuments: jest.fn(),
 }));
 
 describe('account delete route', () => {
@@ -25,6 +26,8 @@ describe('account delete route', () => {
   const mockPurgeUserData = purgeUserData as jest.MockedFunction<
     typeof purgeUserData
   >;
+  const mockPurgeUserTaxDocuments =
+    purgeUserTaxDocuments as jest.MockedFunction<typeof purgeUserTaxDocuments>;
 
   const deleteUser = jest.fn();
 
@@ -54,6 +57,7 @@ describe('account delete route', () => {
       goals: 0,
       accounts: 1,
     });
+    mockPurgeUserTaxDocuments.mockResolvedValue(3);
   });
 
   it('rejects unauthenticated requests', async () => {
@@ -89,6 +93,43 @@ describe('account delete route', () => {
     expect(mockPurgeUserData).toHaveBeenCalledWith(expect.anything(), 'user-1');
     expect(deleteUser).toHaveBeenCalledWith('user-1');
     expect(body.success).toBe(true);
+  });
+
+  it('removes the tax document files before the rows they belong to', async () => {
+    authenticate({ id: 'user-1' });
+
+    const response = await POST(
+      buildRequest({ confirmationText: 'ELIMINAR CUENTA' })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPurgeUserTaxDocuments).toHaveBeenCalledWith(
+      expect.anything(),
+      'user-1'
+    );
+    // The rows are what the page uses to retry: if the files cannot be removed
+    // the records must still be there, so storage goes first.
+    expect(mockPurgeUserTaxDocuments.mock.invocationCallOrder[0]).toBeLessThan(
+      mockPurgeUserData.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('reports failure when the tax document files cannot be removed', async () => {
+    authenticate({ id: 'user-1' });
+    mockPurgeUserTaxDocuments.mockRejectedValue(
+      new Error('Could not list the tax documents: permission denied')
+    );
+
+    const response = await POST(
+      buildRequest({ confirmationText: 'ELIMINAR CUENTA' })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body.success).toBe(false);
+    expect(body.error).toMatch(/tax documents/);
+    expect(mockPurgeUserData).not.toHaveBeenCalled();
+    expect(deleteUser).not.toHaveBeenCalled();
   });
 
   it('reports failure when the identity cannot be removed', async () => {

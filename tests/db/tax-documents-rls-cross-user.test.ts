@@ -9,6 +9,7 @@ import {
   createServiceRoleClient,
   createUserSessionClient,
 } from './support/auth-client';
+import { purgeUserTaxDocuments } from '@/lib/legal/user-data';
 
 /**
  * Cross-user denial for «Guardar papeles de cada declaración» (#163).
@@ -280,6 +281,81 @@ describe('tax documents cross-user RLS enforcement (#163)', () => {
         });
 
       expect(error).not.toBeNull();
+    });
+  });
+
+  describe('account erasure', () => {
+    // Runs last: it erases every object of the owner, including the receipt the
+    // assertions above rely on.
+    it('removes the owner’s papers and nobody else’s', async () => {
+      // A second fiscal year proves the walk descends into the folders the
+      // path convention creates instead of only looking one level deep.
+      const olderPath = `${ownerId}/2025/retencion-2025.pdf`;
+      const otherPath = `${otherId}/2026/ajena.pdf`;
+      for (const path of [olderPath, otherPath]) {
+        const { error } = await serviceClient.storage
+          .from(BUCKET)
+          .upload(path, pdfBytes(), { contentType: 'application/pdf' });
+        if (error) {
+          throw new Error(
+            `tax documents RLS test: could not upload ${path}: ${error.message}`
+          );
+        }
+      }
+
+      // More files than one listing page holds: the real API caps `list` at 100
+      // entries, so a single call would leave the rest of the year behind.
+      const manyPaths = Array.from(
+        { length: 105 },
+        (_, index) =>
+          `${ownerId}/2024/pago-${String(index).padStart(3, '0')}.pdf`
+      );
+      for (const path of manyPaths) {
+        const { error } = await serviceClient.storage
+          .from(BUCKET)
+          .upload(path, pdfBytes(), { contentType: 'application/pdf' });
+        if (error) {
+          throw new Error(
+            `tax documents RLS test: could not upload ${path}: ${error.message}`
+          );
+        }
+      }
+
+      // The same kind of client the delete route holds: the user's own session,
+      // so the object policy is what allows the erase, not the service role.
+      const removed = await purgeUserTaxDocuments(ownerClient, ownerId);
+      expect(removed).toBeGreaterThanOrEqual(manyPaths.length + 2);
+      const { data: owner2026 } = await serviceClient.storage
+        .from(BUCKET)
+        .list(`${ownerId}/2026`);
+      const { data: owner2025 } = await serviceClient.storage
+        .from(BUCKET)
+        .list(`${ownerId}/2025`);
+      const { data: owner2024 } = await serviceClient.storage
+        .from(BUCKET)
+        .list(`${ownerId}/2024`);
+      expect((owner2026 ?? []).map((object) => object.name)).not.toContain(
+        'fixture-receipt.pdf'
+      );
+      expect(owner2025 ?? []).toHaveLength(0);
+      // 105 objects were in this folder: a paging bug leaves the tail behind.
+      expect(owner2024 ?? []).toHaveLength(0);
+
+      const { data: otherYear } = await serviceClient.storage
+        .from(BUCKET)
+        .list(`${otherId}/2026`);
+      expect((otherYear ?? []).map((object) => object.name)).toEqual([
+        'ajena.pdf',
+      ]);
+
+      // Erasing the files must not take the metadata row with them on its own:
+      // the row is what lets the page retry while the account still exists.
+      const { data: documentRow } = await serviceClient
+        .from('tax_documents')
+        .select('id')
+        .eq('id', ownerDocumentId)
+        .maybeSingle();
+      expect(documentRow).toEqual({ id: ownerDocumentId });
     });
   });
 });
