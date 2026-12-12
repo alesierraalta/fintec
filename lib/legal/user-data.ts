@@ -106,7 +106,12 @@ const STORAGE_PAGE_SIZE = 100;
  * first page and silently keep the rest.
  *
  * Nothing is swallowed: a listing or removal error is thrown, so the caller can
- * refuse to report the account as erased.
+ * refuse to report the account as erased. Because the files are removed only
+ * after the user's rows are already gone and before the auth identity, the
+ * removal is retryable: a failure leaves the account alive, and a re-run of the
+ * erasure lists what is still in the bucket — the batches already removed are
+ * no longer listed — and finishes the rest. No receipt is ever erased while its
+ * owner is still a live account with its financial data intact.
  */
 export async function purgeUserTaxDocuments(
   supabase: SupabaseClient<any>,

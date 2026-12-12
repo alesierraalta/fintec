@@ -95,7 +95,7 @@ describe('account delete route', () => {
     expect(body.success).toBe(true);
   });
 
-  it('removes the tax document files before the rows they belong to', async () => {
+  it('erases the rows, then the files, then the identity', async () => {
     authenticate({ id: 'user-1' });
 
     const response = await POST(
@@ -103,18 +103,37 @@ describe('account delete route', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(mockPurgeUserData).toHaveBeenCalledWith(expect.anything(), 'user-1');
     expect(mockPurgeUserTaxDocuments).toHaveBeenCalledWith(
       expect.anything(),
       'user-1'
     );
-    // The rows are what the page uses to retry: if the files cannot be removed
-    // the records must still be there, so storage goes first.
+    // Rows first: the receipts are only erased once the user's records are
+    // already gone, so a failure can never leave a live account holding its
+    // data but missing its files. The identity goes last, after both, so every
+    // step stays retryable.
+    expect(mockPurgeUserData.mock.invocationCallOrder[0]).toBeLessThan(
+      mockPurgeUserTaxDocuments.mock.invocationCallOrder[0]
+    );
     expect(mockPurgeUserTaxDocuments.mock.invocationCallOrder[0]).toBeLessThan(
-      mockPurgeUserData.mock.invocationCallOrder[0]
+      deleteUser.mock.invocationCallOrder[0]
     );
   });
 
-  it('reports failure when the tax document files cannot be removed', async () => {
+  it('does not touch the files when the rows cannot be deleted', async () => {
+    authenticate({ id: 'user-1' });
+    mockPurgeUserData.mockRejectedValue(new Error('database unavailable'));
+
+    const response = await POST(
+      buildRequest({ confirmationText: 'ELIMINAR CUENTA' })
+    );
+
+    expect(response.status).toBe(500);
+    expect(mockPurgeUserTaxDocuments).not.toHaveBeenCalled();
+    expect(deleteUser).not.toHaveBeenCalled();
+  });
+
+  it('reports failure when the files cannot be removed and keeps the identity', async () => {
     authenticate({ id: 'user-1' });
     mockPurgeUserTaxDocuments.mockRejectedValue(
       new Error('Could not list the tax documents: permission denied')
@@ -127,8 +146,12 @@ describe('account delete route', () => {
 
     expect(response.status).toBe(500);
     expect(body.success).toBe(false);
-    expect(body.error).toMatch(/tax documents/);
-    expect(mockPurgeUserData).not.toHaveBeenCalled();
+    expect(mockPurgeUserData).toHaveBeenCalled();
+    // The message must be honest: the records are gone, the papers are not, and
+    // the account still exists so a retry can finish the erasure.
+    expect(body.error).toMatch(/financial data was deleted/i);
+    expect(body.error).toMatch(/tax documents could not be removed/i);
+    expect(body.error).toMatch(/retry/i);
     expect(deleteUser).not.toHaveBeenCalled();
   });
 

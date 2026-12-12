@@ -44,32 +44,35 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    // Files first: the private tax receipts do not cascade with the rows, and
-    // the rows are what the page needs to try again. If the bucket cannot be
-    // emptied the request must say so instead of reporting an erasure that
-    // left the papers in storage.
-    await purgeUserTaxDocuments(supabase, user.id);
-  } catch (error) {
-    logger.error('Failed to delete tax document files', {
-      userId: user.id,
-      error,
-    });
-    return NextResponse.json(
-      {
-        success: false,
-        error:
-          'Your account was not deleted: the tax documents could not be removed. Try again or contact support.',
-      },
-      { status: 500 }
-    );
-  }
-
-  try {
     const deleted = await purgeUserData(supabase, user.id);
 
-    // Data is gone; now remove the identity. If this fails the request must
-    // report failure, otherwise the user is told they were erased when the
-    // account still exists.
+    // Files next: a receipt is not a row, so nothing cascades into the bucket —
+    // but the files are only erased once the user's records are already gone.
+    // A failure here can never leave a live account holding its data with its
+    // papers missing. The identity still exists, so the user-session client's
+    // RLS still allows the removal.
+    try {
+      await purgeUserTaxDocuments(supabase, user.id);
+    } catch (error) {
+      logger.error('Failed to delete tax document files', {
+        userId: user.id,
+        error,
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Your financial data was deleted but the tax documents could not be removed, and your account still exists. Retrying will finish the erasure.',
+        },
+        { status: 500 }
+      );
+    }
+
+    // Identity last: both the rows and the files are gone, so a re-run against
+    // this emptied account finds no rows, finishes any remaining files and
+    // removes the identity. If this fails the request must report failure,
+    // otherwise the user is told they were erased when the account still
+    // exists.
     const admin = createServiceClient();
     const { error: deleteError } = await admin.auth.admin.deleteUser(user.id);
 
