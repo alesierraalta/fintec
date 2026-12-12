@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/admin';
-import { purgeUserData } from '@/lib/legal/user-data';
+import { purgeUserData, purgeUserTaxDocuments } from '@/lib/legal/user-data';
 import { logger } from '@/lib/utils/logger';
 
 /** Typed confirmation required to proceed; guards against accidental calls. */
@@ -46,9 +46,33 @@ export async function POST(request: NextRequest) {
   try {
     const deleted = await purgeUserData(supabase, user.id);
 
-    // Data is gone; now remove the identity. If this fails the request must
-    // report failure, otherwise the user is told they were erased when the
-    // account still exists.
+    // Files next: a receipt is not a row, so nothing cascades into the bucket —
+    // but the files are only erased once the user's records are already gone.
+    // A failure here can never leave a live account holding its data with its
+    // papers missing. The identity still exists, so the user-session client's
+    // RLS still allows the removal.
+    try {
+      await purgeUserTaxDocuments(supabase, user.id);
+    } catch (error) {
+      logger.error('Failed to delete tax document files', {
+        userId: user.id,
+        error,
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Your financial data was deleted but the tax documents could not be removed, and your account still exists. Retrying will finish the erasure.',
+        },
+        { status: 500 }
+      );
+    }
+
+    // Identity last: both the rows and the files are gone, so a re-run against
+    // this emptied account finds no rows, finishes any remaining files and
+    // removes the identity. If this fails the request must report failure,
+    // otherwise the user is told they were erased when the account still
+    // exists.
     const admin = createServiceClient();
     const { error: deleteError } = await admin.auth.admin.deleteUser(user.id);
 

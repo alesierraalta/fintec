@@ -26,7 +26,7 @@ import type { FintecClient, QueryParams } from './client';
 import { resolveIdempotencyKey } from './idempotency';
 
 /**
- * The seven tools of `fintec-mcp` (spec T4 / S1, S3, S4).
+ * The ten tools of `fintec-mcp` (spec T4 / S1, S3, S4; T5 / S8).
  *
  * One definition per operation, used by BOTH surfaces: the MCP server registers
  * them, and the `fintec` CLI turns a subcommand into the same argument object
@@ -34,7 +34,8 @@ import { resolveIdempotencyKey } from './idempotency';
  * `query_transactions` tool from drifting apart.
  *
  * Each tool is a thin call over `/api/v1` — no Supabase, no SQL, no display
- * text parsing (spec S5).
+ * text parsing (spec S5). Every tax tool is read-only and carries the API's
+ * estimate notice together with the base and the rules it used.
  */
 
 export type FintecToolName =
@@ -44,7 +45,10 @@ export type FintecToolName =
   | 'create_expense'
   | 'create_transfer'
   | 'capture_upload'
-  | 'list_pending';
+  | 'list_pending'
+  | 'get_tax_summary'
+  | 'get_igtf_estimate'
+  | 'get_islr_estimate';
 
 export interface JsonSchema {
   type: 'object';
@@ -82,6 +86,15 @@ interface AccountsPayload {
 
 const PENDING_KINDS = ['purchase', 'payment', 'receipt'] as const;
 const CAPTURE_SOURCES = ['terminal', 'gmail', 'share'] as const;
+
+const TAX_YEAR_PROPERTY = {
+  type: 'integer',
+  description:
+    'Fiscal year of the estimate (January–December), e.g. 2026. Omitted: the current year, the API default.',
+} as const;
+
+/** A four-digit fiscal year, the only shape the API accepts. */
+const TAX_YEAR_RANGE = { min: 1000, max: 9999 } as const;
 
 const IDEMPOTENCY_PROPERTY = {
   type: 'string',
@@ -593,6 +606,60 @@ export function createFintecTools(context: FintecToolContext): FintecTool[] {
           currency: optionalString(args, 'currency')?.toUpperCase(),
           page: optionalInteger(args, 'page', { min: 1 }),
           limit: optionalInteger(args, 'limit', { min: 1, max: 200 }),
+        });
+      },
+    },
+    {
+      name: 'get_tax_summary',
+      description:
+        'Read, for one fiscal year, what the bank and the state already charged the user in the categories «Impuestos» and «Comisiones bancarias», broken down by charge type in bolívares and in the base currency. Read-only estimate.',
+      inputSchema: {
+        type: 'object',
+        properties: { year: TAX_YEAR_PROPERTY },
+        additionalProperties: false,
+      },
+      run: async (rawArguments) => {
+        const args = readArguments(rawArguments);
+        assertKnownArguments(args, ['year']);
+
+        return client.get('/api/v1/taxes/summary', {
+          year: optionalInteger(args, 'year', TAX_YEAR_RANGE),
+        });
+      },
+    },
+    {
+      name: 'get_igtf_estimate',
+      description:
+        "Estimate the IGTF of one fiscal year: 3% of the payments made from the user's non-VES (foreign currency or crypto) accounts. Read-only; the answer carries the base, the rate with its legal source and the estimate notice.",
+      inputSchema: {
+        type: 'object',
+        properties: { year: TAX_YEAR_PROPERTY },
+        additionalProperties: false,
+      },
+      run: async (rawArguments) => {
+        const args = readArguments(rawArguments);
+        assertKnownArguments(args, ['year']);
+
+        return client.get('/api/v1/taxes/igtf', {
+          year: optionalInteger(args, 'year', TAX_YEAR_RANGE),
+        });
+      },
+    },
+    {
+      name: 'get_islr_estimate',
+      description:
+        "Estimate the annual ISLR of one fiscal year for a resident individual: the year's incomes converted to bolívares, the UT value and Tarifa N° 1, the step-by-step breakdown and the filing verdict (`must_file`, `may_need_to_file` or `not_required`). Read-only estimate; it states the rules it used and the notice.",
+      inputSchema: {
+        type: 'object',
+        properties: { year: TAX_YEAR_PROPERTY },
+        additionalProperties: false,
+      },
+      run: async (rawArguments) => {
+        const args = readArguments(rawArguments);
+        assertKnownArguments(args, ['year']);
+
+        return client.get('/api/v1/taxes/islr', {
+          year: optionalInteger(args, 'year', TAX_YEAR_RANGE),
         });
       },
     },

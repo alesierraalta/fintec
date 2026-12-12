@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Budget, SavingsGoal } from '@/types';
 import { createServerAppRepository } from '@/repositories/factory';
+import { TAX_DOCUMENT_BUCKET } from '@/lib/taxes/documents';
 import { logger } from '@/lib/utils/logger';
 
 /**
@@ -86,6 +87,85 @@ export interface PurgeCounts {
   budgets: number;
   goals: number;
   accounts: number;
+}
+
+/** Storage lists and removes at most this many entries per call. */
+const STORAGE_PAGE_SIZE = 100;
+
+/**
+ * The files a deleted account leaves in the private `tax-documents` bucket.
+ *
+ * The metadata rows cascade away with the auth user, but a storage object is
+ * not a row of a table: nothing cascades into the bucket. Without this the
+ * receipts stay behind, unreadable but not erased, which is not what the
+ * Privacy Policy promises.
+ *
+ * Objects live under `<user_id>/<fiscal_year>/<file>` — the first segment is
+ * the access rule itself — so the owner folder is listed page by page and
+ * every folder inside it is walked; a single `list` call would stop at the
+ * first page and silently keep the rest.
+ *
+ * Nothing is swallowed: a listing or removal error is thrown, so the caller can
+ * refuse to report the account as erased. Because the files are removed only
+ * after the user's rows are already gone and before the auth identity, the
+ * removal is retryable: a failure leaves the account alive, and a re-run of the
+ * erasure lists what is still in the bucket — the batches already removed are
+ * no longer listed — and finishes the rest. No receipt is ever erased while its
+ * owner is still a live account with its financial data intact.
+ */
+export async function purgeUserTaxDocuments(
+  supabase: SupabaseClient<any>,
+  userId: string
+): Promise<number> {
+  const storage = supabase.storage.from(TAX_DOCUMENT_BUCKET);
+  const paths: string[] = [];
+
+  const collectPaths = async (prefix: string): Promise<void> => {
+    let offset = 0;
+    for (;;) {
+      const { data, error } = await storage.list(prefix, {
+        limit: STORAGE_PAGE_SIZE,
+        offset,
+      });
+
+      if (error) {
+        throw new Error(
+          `Could not list the tax documents: ${error.message ?? 'unknown error'}`
+        );
+      }
+
+      const entries = data ?? [];
+      for (const entry of entries) {
+        const path = `${prefix}/${entry.name}`;
+        // A folder has no object id; everything else here is a file.
+        if (entry.id === null || entry.id === undefined) {
+          await collectPaths(path);
+        } else {
+          paths.push(path);
+        }
+      }
+
+      if (entries.length < STORAGE_PAGE_SIZE) return;
+      offset += entries.length;
+    }
+  };
+
+  await collectPaths(userId);
+
+  // Removal happens after the whole tree is known: deleting while paging would
+  // shift the offsets and skip the entries that moved into the used range.
+  for (let index = 0; index < paths.length; index += STORAGE_PAGE_SIZE) {
+    const batch = paths.slice(index, index + STORAGE_PAGE_SIZE);
+    const { error } = await storage.remove(batch);
+
+    if (error) {
+      throw new Error(
+        `Could not delete the tax documents: ${error.message ?? 'unknown error'}`
+      );
+    }
+  }
+
+  return paths.length;
 }
 
 /**

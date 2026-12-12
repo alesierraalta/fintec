@@ -66,7 +66,7 @@ describe('fintec-mcp server tools', () => {
     return recorder;
   }
 
-  it('advertises the seven tools with typed input schemas', async () => {
+  it('advertises the ten tools with typed input schemas', async () => {
     await start();
 
     const { tools } = await client.listTools();
@@ -77,6 +77,9 @@ describe('fintec-mcp server tools', () => {
       'create_expense',
       'create_transfer',
       'get_balance',
+      'get_igtf_estimate',
+      'get_islr_estimate',
+      'get_tax_summary',
       'list_accounts',
       'list_pending',
       'query_transactions',
