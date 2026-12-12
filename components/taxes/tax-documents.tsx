@@ -103,6 +103,8 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
   const [file, setFile] = useState<File | null>(null);
   const [pendingDelete, setPendingDelete] = useState<TaxDocument | null>(null);
   const [deleting, setDeleting] = useState(false);
+  /** The file input is uncontrolled: only a ref can empty it on a reset. */
+  const fileInput = useRef<HTMLInputElement>(null);
   /** Ordering guard: two concurrent summary writes could land inverted. */
   const saveChain = useRef<Promise<unknown>>(Promise.resolve());
   /**
@@ -153,18 +155,27 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
 
   useEffect(() => {
     shownListKey.current = `${userId}:${year}`;
+
+    // A new user, a new year or the end of the session owns a new draft, a new
+    // list and a new form. The previous ones belong to someone else: they must
+    // never stay on screen, be saved, or be uploaded from this session.
+    setLoadedSummaryKey(null);
+    setSummaryError(null);
+    setDocumentsError(null);
+    setFormError(null);
+    setFileError(null);
+    setSummary(emptyDeclarationSummary(year));
+    setDraft(draftFromSummary(emptyDeclarationSummary(year)));
+    setDocuments([]);
+    setFile(null);
+    setKind('declaracion');
+    setPendingDelete(null);
+    if (fileInput.current) fileInput.current.value = '';
+
     if (!userId) return;
     let cancelled = false;
 
     setLoaded(false);
-    setLoadedSummaryKey(null);
-    setSummaryError(null);
-    setDocumentsError(null);
-    // A new user or year owns a new draft and a new list: the previous ones
-    // belong to another fiscal year and must never be shown or saved here.
-    setSummary(emptyDeclarationSummary(year));
-    setDraft(draftFromSummary(emptyDeclarationSummary(year)));
-    setDocuments([]);
 
     // The summary and the list are loaded independently: a failure in one must
     // not blank the other.
@@ -227,7 +238,10 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
 
   const upload = useCallback(async () => {
     if (!userId) return;
-    if (!file) {
+    const key = `${userId}:${year}`;
+    // The selected file belongs to the user and year this callback was built
+    // for: a file chosen while another account was on screen is never sent.
+    if (!file || shownListKey.current !== key) {
       setFileError('Elige un archivo.');
       return;
     }
@@ -243,7 +257,6 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
     }
 
     setFileError(null);
-    const key = `${userId}:${year}`;
     setUploading(true);
     try {
       await uploadTaxDocument({ userId, fiscalYear: year, kind, file });
@@ -482,6 +495,7 @@ export function TaxDocuments({ year }: TaxDocumentsProps) {
             </label>
             <input
               id={`tax-document-file-${year}`}
+              ref={fileInput}
               type="file"
               accept={ALLOWED_TAX_DOCUMENT_MIME_TYPES.join(',')}
               onChange={(event) => {

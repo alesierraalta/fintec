@@ -20,8 +20,13 @@ import {
   type TaxDeclarationSummary,
 } from '@/lib/taxes/documents';
 
+let mockUserId: string | null = 'user-1';
+
 jest.mock('@/hooks/use-auth', () => ({
-  useAuth: () => ({ user: { id: 'user-1' }, baseCurrency: 'USD' }),
+  useAuth: () => ({
+    user: mockUserId ? { id: mockUserId } : null,
+    baseCurrency: 'USD',
+  }),
 }));
 
 jest.mock('@/lib/taxes/documents/persistence', () => ({
@@ -71,6 +76,7 @@ async function enabledSaveButton(): Promise<HTMLElement> {
 describe('TaxDocuments', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockUserId = 'user-1';
     mockFetchSummary.mockResolvedValue(emptyDeclarationSummary(2026));
     mockFetchDocuments.mockResolvedValue([]);
     mockSaveSummary.mockResolvedValue(undefined);
@@ -371,5 +377,66 @@ describe('TaxDocuments', () => {
     expect(screen.getByText('papel-2025.pdf')).toBeInTheDocument();
     expect(screen.queryByText('papel-2026.pdf')).not.toBeInTheDocument();
     expect(mockFetchDocuments).toHaveBeenCalledTimes(fetches);
+  });
+
+  it("clears the previous user's data when the session ends", async () => {
+    mockFetchSummary.mockResolvedValue({
+      fiscalYear: 2026,
+      declaredAmountMinor: 123456,
+      paidAmountMinor: 30000,
+      currency: 'VES',
+      filedOn: null,
+      notes: 'Presentada',
+    });
+    mockFetchDocuments.mockResolvedValue([storedDocument]);
+
+    const { rerender } = render(<TaxDocuments year={2026} />);
+    expect(
+      await screen.findByText('declaracion-islr-2026.pdf')
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Monto declarado')).toHaveValue('1234,56');
+
+    // The page stays mounted through logout or session expiry.
+    mockUserId = null;
+    rerender(<TaxDocuments year={2026} />);
+
+    expect(screen.getByLabelText('Monto declarado')).toHaveValue('');
+    expect(screen.getByLabelText('Notas')).toHaveValue('');
+    expect(
+      screen.queryByText('declaracion-islr-2026.pdf')
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/marcaste el año 2026/)).not.toBeInTheDocument();
+  });
+
+  it("never uploads the previous user's chosen file", async () => {
+    mockFetchDocuments.mockResolvedValue([storedDocument]);
+    const { rerender } = render(<TaxDocuments year={2026} />);
+
+    fireEvent.change(await screen.findByLabelText('Papel de la declaración'), {
+      target: {
+        files: [
+          new File(['%PDF'], 'retencion.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Eliminar declaracion-islr-2026.pdf',
+      })
+    );
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+
+    mockFetchDocuments.mockResolvedValue([]);
+    mockUserId = 'user-2';
+    rerender(<TaxDocuments year={2026} />);
+
+    // Neither the previous user's dialog nor their chosen receipt survives.
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Subir papel' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Elige un archivo'
+    );
+    expect(mockUpload).not.toHaveBeenCalled();
   });
 });
