@@ -10,7 +10,11 @@ import {
 import type { Category, Transaction } from '@/types';
 
 /** Movements that move or correct money without spending it. */
-const NOT_SPENDING_TAGS = ['debt-payment', 'cambio-propio', 'conciliacion'];
+export const NOT_SPENDING_TAGS = [
+  'debt-payment',
+  'cambio-propio',
+  'conciliacion',
+];
 const NOT_SPENDING_CATEGORIES = ['deudas', 'ajustes y cambio de divisas'];
 
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -61,6 +65,8 @@ function isPaymentOf(entry: FixedExpense, transaction: Transaction): boolean {
 export function summarizeFixedExpenses(input: {
   entries: FixedExpense[];
   transactions: Transaction[];
+  /** Movements tagged with `NOT_SPENDING_TAGS`: list reads carry no tags. */
+  notSpendingIds: ReadonlySet<string>;
   categories: Category[];
   month: string;
   baseCurrencyCode: string;
@@ -80,7 +86,7 @@ export function summarizeFixedExpenses(input: {
   for (const transaction of transactions) {
     const category = nameOf(transaction.categoryId);
     if (
-      transaction.tags?.some((tag) => NOT_SPENDING_TAGS.includes(tag)) ||
+      input.notSpendingIds.has(transaction.id) ||
       (category && NOT_SPENDING_CATEGORIES.includes(normalize(category)))
     ) {
       continue;

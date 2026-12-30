@@ -5,6 +5,7 @@ import { withIdempotency } from '@/lib/api/idempotency/with-idempotency';
 import { requireToken } from '@/lib/api/tokens/require-token';
 import { getExternalApiServiceClient } from '@/lib/api/tokens/service-client';
 import {
+  NOT_SPENDING_TAGS,
   assertRecognizable,
   completeFixedExpense,
   findByName,
@@ -25,7 +26,7 @@ import {
   listFixedExpenses,
   updateFixedExpense,
 } from '@/repositories/supabase/fixed-expenses';
-import { TransactionType } from '@/types';
+import { TransactionType, type TransactionFilters } from '@/types';
 
 function contextFor(userId: string) {
   const supabase = getExternalApiServiceClient();
@@ -47,16 +48,18 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
   const month = parseMonthQuery(new URL(request.url).searchParams);
   const { supabase, repository } = contextFor(userId);
 
-  const [baseCurrencyCode, entries, categories, transactions] =
+  const filters: TransactionFilters = {
+    types: [TransactionType.EXPENSE],
+    debtMode: 'EXCLUDE_DEBT',
+    ...trailingYearRange(month),
+  };
+  const [baseCurrencyCode, entries, categories, transactions, notSpending] =
     await Promise.all([
       loadBaseCurrencyCode(supabase, userId),
       listFixedExpenses(supabase, userId),
       repository.categories.findAll(),
-      fetchAllTransactions(repository, {
-        types: [TransactionType.EXPENSE],
-        debtMode: 'EXCLUDE_DEBT',
-        ...trailingYearRange(month),
-      }),
+      fetchAllTransactions(repository, filters),
+      fetchAllTransactions(repository, { ...filters, tags: NOT_SPENDING_TAGS }),
     ]);
 
   return NextResponse.json(
@@ -64,6 +67,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
       summarizeFixedExpenses({
         entries,
         transactions,
+        notSpendingIds: new Set(notSpending.map((item) => item.id)),
         categories,
         month,
         baseCurrencyCode,
