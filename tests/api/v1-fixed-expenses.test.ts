@@ -134,58 +134,54 @@ describe('GET /api/v1/fixed-expenses', () => {
         matchTexts: ['proteína'],
       }),
     ]);
-    findByFilters.mockResolvedValue({
-      total: 7,
-      data: [
-        transactionRow({
-          id: 't1',
-          date: '2026-12-08',
-          categoryId: 'cat-pet',
-          amountMinor: 706,
-          description: 'Comida de Akira',
-        }),
-        transactionRow({
-          id: 't2',
-          date: '2026-12-15',
-          categoryId: 'cat-pet',
-          amountMinor: 1055,
-          description: 'comida de AKIRA',
-        }),
-        transactionRow({
-          id: 't3',
-          date: '2026-12-20',
-          categoryId: 'cat-out',
-          amountMinor: 4000,
-          description: 'Cine',
-        }),
-        // Neither a loan nor a balance adjustment is spending.
-        transactionRow({
-          id: 't4',
-          date: '2026-12-21',
-          categoryId: 'cat-debt',
-          amountMinor: 9000,
-          description: 'Préstamo',
-        }),
-        transactionRow({
-          id: 't5',
-          date: '2026-12-22',
-          amountMinor: 8000,
-          description: 'Ajuste',
-          tags: ['conciliacion'],
-        }),
-        transactionRow({
-          id: 't6',
-          date: '2026-08-25',
-          amountMinor: 5774,
-          description: 'Proteína Whey',
-        }),
-        transactionRow({
-          id: 't7',
-          date: '2026-03-02',
-          amountMinor: 3516,
-          description: 'Póliza RCV del carro',
-        }),
-      ],
+    findByFilters.mockImplementation(async (filters: { tags?: string[] }) => {
+      if (filters.tags) return { total: 0, data: [] };
+      return {
+        total: 6,
+        data: [
+          transactionRow({
+            id: 't1',
+            date: '2026-12-08',
+            categoryId: 'cat-pet',
+            amountMinor: 706,
+            description: 'Comida de Akira',
+          }),
+          transactionRow({
+            id: 't2',
+            date: '2026-12-15',
+            categoryId: 'cat-pet',
+            amountMinor: 1055,
+            description: 'comida de AKIRA',
+          }),
+          transactionRow({
+            id: 't3',
+            date: '2026-12-20',
+            categoryId: 'cat-out',
+            amountMinor: 4000,
+            description: 'Cine',
+          }),
+          // A loan is not spending.
+          transactionRow({
+            id: 't4',
+            date: '2026-12-21',
+            categoryId: 'cat-debt',
+            amountMinor: 9000,
+            description: 'Préstamo',
+          }),
+          transactionRow({
+            id: 't6',
+            date: '2026-08-25',
+            amountMinor: 5774,
+            description: 'Proteína Whey',
+          }),
+          transactionRow({
+            id: 't7',
+            date: '2026-03-02',
+            amountMinor: 3516,
+            description: 'Póliza RCV del carro',
+          }),
+        ],
+      };
     });
 
     const response = await get();
@@ -240,24 +236,27 @@ describe('GET /api/v1/fixed-expenses', () => {
       fixed({ id: 'f2', name: 'B', matchTexts: ['akira'] }),
       fixed({ id: 'f3', name: 'C' }),
     ]);
-    findByFilters.mockResolvedValue({
-      total: 2,
-      data: [
-        transactionRow({
-          id: 't1',
-          date: '2026-12-08',
-          categoryId: 'cat-pet',
-          amountMinor: 700,
-          description: 'Akira',
-        }),
-        transactionRow({
-          id: 't2',
-          date: '2026-12-09',
-          categoryId: 'cat-out',
-          amountMinor: 300,
-          description: 'Akira',
-        }),
-      ],
+    findByFilters.mockImplementation(async (filters: { tags?: string[] }) => {
+      if (filters.tags) return { total: 0, data: [] };
+      return {
+        total: 2,
+        data: [
+          transactionRow({
+            id: 't1',
+            date: '2026-12-08',
+            categoryId: 'cat-pet',
+            amountMinor: 700,
+            description: 'Akira',
+          }),
+          transactionRow({
+            id: 't2',
+            date: '2026-12-09',
+            categoryId: 'cat-out',
+            amountMinor: 300,
+            description: 'Akira',
+          }),
+        ],
+      };
     });
 
     const { data } = await (await get()).json();
@@ -349,6 +348,34 @@ describe('POST /api/v1/fixed-expenses', () => {
 });
 
 describe('/api/v1/fixed-expenses at the edges', () => {
+  it('leaves tagged adjustments out although list reads carry no tags', async () => {
+    list.mockResolvedValue([]);
+    const rows = [
+      transactionRow({
+        id: 'adjustment',
+        date: '2026-12-02',
+        amountMinor: 10_199,
+        description: 'Gasto en efectivo sin identificar',
+      }),
+      transactionRow({
+        id: 'cinema',
+        date: '2026-12-03',
+        amountMinor: 500,
+        description: 'Cine',
+      }),
+    ];
+    // The repository filters by tag in the query and never returns the tags.
+    findByFilters.mockImplementation(async (filters: { tags?: string[] }) => {
+      const data = filters.tags?.includes('conciliacion')
+        ? rows.slice(0, 1)
+        : rows;
+      return { data, total: data.length };
+    });
+
+    const { data } = await (await get()).json();
+    expect(data.spent.totalMinor).toBe(500);
+  });
+
   it('rejects match texts that are only an accent, which would match everything', async () => {
     list.mockResolvedValue([]);
 
@@ -402,16 +429,19 @@ describe('/api/v1/fixed-expenses at the edges', () => {
     list.mockResolvedValue([
       fixed({ id: 'f1', name: 'Vieja', matchTexts: ['cine'], active: false }),
     ]);
-    findByFilters.mockResolvedValue({
-      total: 1,
-      data: [
-        transactionRow({
-          id: 't1',
-          date: '2026-12-02',
-          amountMinor: 500,
-          description: 'Cine',
-        }),
-      ],
+    findByFilters.mockImplementation(async (filters: { tags?: string[] }) => {
+      if (filters.tags) return { total: 0, data: [] };
+      return {
+        total: 1,
+        data: [
+          transactionRow({
+            id: 't1',
+            date: '2026-12-02',
+            amountMinor: 500,
+            description: 'Cine',
+          }),
+        ],
+      };
     });
 
     const { data } = await (await get()).json();
