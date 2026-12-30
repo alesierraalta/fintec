@@ -6,13 +6,16 @@ import { requireToken } from '@/lib/api/tokens/require-token';
 import { getExternalApiServiceClient } from '@/lib/api/tokens/service-client';
 import {
   NOT_SPENDING_TAGS,
-  assertRecognizable,
+  REFUND_TAG,
+  assertConsistent,
   completeFixedExpense,
   findByName,
+  incomeRange,
   parseFixedExpenseChanges,
   parseFixedExpenseName,
   parseMonthQuery,
   summarizeFixedExpenses,
+  summarizeIncome,
   trailingYearRange,
 } from '@/lib/api/v1/fixed-expenses';
 import { RequestContext } from '@/lib/cache/request-context';
@@ -40,7 +43,8 @@ function contextFor(userId: string) {
 /**
  * GET /api/v1/fixed-expenses?month=YYYY-MM — the owner's fixed expenses
  * without a date (#168), what was paid of each one in the month, and the rest
- * of the month's spending. Scope: `read`. Amounts are integer minor units of
+ * of the month's spending, plus the income of the month (#171) and what was
+ * saved. Scope: `read`. Amounts are integer minor units of
  * the base currency.
  */
 export const GET = withErrorHandling(async (request: NextRequest) => {
@@ -53,27 +57,54 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     debtMode: 'EXCLUDE_DEBT',
     ...trailingYearRange(month),
   };
-  const [baseCurrencyCode, entries, categories, transactions, notSpending] =
-    await Promise.all([
-      loadBaseCurrencyCode(supabase, userId),
-      listFixedExpenses(supabase, userId),
-      repository.categories.findAll(),
-      fetchAllTransactions(repository, filters),
-      fetchAllTransactions(repository, { ...filters, tags: NOT_SPENDING_TAGS }),
-    ]);
+  const incomeFilters: TransactionFilters = {
+    types: [TransactionType.INCOME],
+    debtMode: 'EXCLUDE_DEBT',
+    ...incomeRange(month),
+  };
+  const read = (query: TransactionFilters) =>
+    fetchAllTransactions(repository, query);
+  const [
+    baseCurrencyCode,
+    entries,
+    categories,
+    expenses,
+    notSpending,
+    incomes,
+    notIncome,
+    refunds,
+  ] = await Promise.all([
+    loadBaseCurrencyCode(supabase, userId),
+    listFixedExpenses(supabase, userId),
+    repository.categories.findAll(),
+    read(filters),
+    read({ ...filters, tags: NOT_SPENDING_TAGS }),
+    read(incomeFilters),
+    read({ ...incomeFilters, tags: NOT_SPENDING_TAGS }),
+    read({ ...incomeFilters, tags: [REFUND_TAG] }),
+  ]);
+  const idsOf = (items: { id: string }[]) =>
+    new Set(items.map((item) => item.id));
 
-  return NextResponse.json(
-    successResponse(
-      summarizeFixedExpenses({
-        entries,
-        transactions,
-        notSpendingIds: new Set(notSpending.map((item) => item.id)),
-        categories,
-        month,
-        baseCurrencyCode,
-      })
-    )
-  );
+  const spending = summarizeFixedExpenses({
+    entries,
+    transactions: expenses,
+    notSpendingIds: idsOf(notSpending),
+    categories,
+    month,
+    baseCurrencyCode,
+  });
+  const income = summarizeIncome({
+    entries,
+    transactions: incomes,
+    notIncomeIds: idsOf(notIncome),
+    refundIds: idsOf(refunds),
+    categories,
+    month,
+    spentMinor: spending.spent.totalMinor,
+  });
+
+  return NextResponse.json(successResponse({ ...spending, ...income }));
 });
 
 /**
@@ -99,7 +130,7 @@ export const POST = withErrorHandling(
         baseCurrencyCode
       );
       const existing = findByName(entries, name);
-      if (existing) assertRecognizable({ ...existing, ...changes });
+      if (existing) assertConsistent({ ...existing, ...changes });
 
       const fixedExpense = existing
         ? await updateFixedExpense(supabase, userId, existing.id, changes)

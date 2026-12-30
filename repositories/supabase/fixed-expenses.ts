@@ -4,7 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 const TABLE = 'fixed_expenses';
 const COLUMNS =
-  'id, name, cadence, amount_base_minor, category_id, match_texts, note, active';
+  'id, name, direction, cadence, amount_base_minor, category_id, match_texts, pay_from_day, pay_to_day, note, active';
 
 export const FIXED_EXPENSE_CADENCES = [
   'monthly',
@@ -13,12 +13,18 @@ export const FIXED_EXPENSE_CADENCES = [
 ] as const;
 export type FixedExpenseCadence = (typeof FIXED_EXPENSE_CADENCES)[number];
 
+export type FixedExpenseDirection = 'expense' | 'income';
+
 export interface FixedExpenseInput {
   name: string;
+  direction: FixedExpenseDirection;
   cadence: FixedExpenseCadence;
   amountBaseMinor: number;
   categoryId: string | null;
   matchTexts: string[];
+  /** Days of the month a payment usually lands between; both or neither. */
+  payFromDay: number | null;
+  payToDay: number | null;
   note: string | null;
   active: boolean;
 }
@@ -30,10 +36,13 @@ export interface FixedExpense extends FixedExpenseInput {
 interface FixedExpenseRow {
   id: string;
   name: string;
+  direction: FixedExpenseDirection;
   cadence: FixedExpenseCadence;
   amount_base_minor: number;
   category_id: string | null;
   match_texts: string[];
+  pay_from_day: number | null;
+  pay_to_day: number | null;
   note: string | null;
   active: boolean;
 }
@@ -42,10 +51,13 @@ function fromRow(row: FixedExpenseRow): FixedExpense {
   return {
     id: row.id,
     name: row.name,
+    direction: row.direction,
     cadence: row.cadence,
     amountBaseMinor: Number(row.amount_base_minor),
     categoryId: row.category_id,
     matchTexts: row.match_texts,
+    payFromDay: row.pay_from_day,
+    payToDay: row.pay_to_day,
     note: row.note,
     active: row.active,
   };
@@ -54,12 +66,15 @@ function fromRow(row: FixedExpenseRow): FixedExpense {
 function toRow(input: Partial<FixedExpenseInput>): Partial<FixedExpenseRow> {
   const row: Partial<FixedExpenseRow> = {};
   if (input.name !== undefined) row.name = input.name;
+  if (input.direction !== undefined) row.direction = input.direction;
   if (input.cadence !== undefined) row.cadence = input.cadence;
   if (input.amountBaseMinor !== undefined) {
     row.amount_base_minor = input.amountBaseMinor;
   }
   if (input.categoryId !== undefined) row.category_id = input.categoryId;
   if (input.matchTexts !== undefined) row.match_texts = input.matchTexts;
+  if (input.payFromDay !== undefined) row.pay_from_day = input.payFromDay;
+  if (input.payToDay !== undefined) row.pay_to_day = input.payToDay;
   if (input.note !== undefined) row.note = input.note;
   if (input.active !== undefined) row.active = input.active;
   return row;

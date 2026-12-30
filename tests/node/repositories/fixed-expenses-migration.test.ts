@@ -26,3 +26,18 @@ describe('20261229120000_fixed_expenses.sql', () => {
     expect(sql).not.toMatch(/public\.transactions/);
   });
 });
+
+describe('20261230120000_recurring_income.sql', () => {
+  const income = readFileSync(
+    join(
+      process.cwd(),
+      'supabase/migrations/20261230120000_recurring_income.sql'
+    ),
+    'utf8'
+  );
+
+  it('keeps existing entries as expenses and opens no access', () => {
+    expect(income).toMatch(/direction text NOT NULL DEFAULT 'expense'/);
+    expect(income).not.toMatch(/CREATE POLICY|DISABLE ROW LEVEL|UPDATE /);
+  });
+});
