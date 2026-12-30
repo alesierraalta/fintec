@@ -57,7 +57,7 @@ export interface TaxServerContext {
  * understate a yearly total, so the loop stops only when the server says there
  * is nothing left (a short page) or its exact total was reached.
  */
-async function fetchAllTransactions(
+export async function fetchAllTransactions(
   repository: AppRepository,
   filters: TransactionFilters
 ): Promise<Transaction[]> {

@@ -77,12 +77,14 @@ describe('fintec-mcp server tools', () => {
       'create_expense',
       'create_transfer',
       'get_balance',
+      'get_fixed_expenses',
       'get_igtf_estimate',
       'get_islr_estimate',
       'get_tax_summary',
       'list_accounts',
       'list_pending',
       'query_transactions',
+      'save_fixed_expense',
     ]);
 
     for (const tool of tools) {

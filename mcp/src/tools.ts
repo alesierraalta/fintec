@@ -26,7 +26,7 @@ import type { FintecClient, QueryParams } from './client';
 import { resolveIdempotencyKey } from './idempotency';
 
 /**
- * The ten tools of `fintec-mcp` (spec T4 / S1, S3, S4; T5 / S8).
+ * The twelve tools of `fintec-mcp` (spec T4 / S1, S3, S4; T5 / S8).
  *
  * One definition per operation, used by BOTH surfaces: the MCP server registers
  * them, and the `fintec` CLI turns a subcommand into the same argument object
@@ -48,7 +48,9 @@ export type FintecToolName =
   | 'list_pending'
   | 'get_tax_summary'
   | 'get_igtf_estimate'
-  | 'get_islr_estimate';
+  | 'get_islr_estimate'
+  | 'get_fixed_expenses'
+  | 'save_fixed_expense';
 
 export interface JsonSchema {
   type: 'object';
@@ -660,6 +662,88 @@ export function createFintecTools(context: FintecToolContext): FintecTool[] {
 
         return client.get('/api/v1/taxes/islr', {
           year: optionalInteger(args, 'year', TAX_YEAR_RANGE),
+        });
+      },
+    },
+    {
+      name: 'get_fixed_expenses',
+      description:
+        "Read the user's fixed expenses: what they always have to pay but on no set date (monthly, yearly or occasional). Returns the expected totals, what was already paid of each one in the month with its last payment, and the rest of the month's spending by category, so it answers both «what is my minimum» and «what can I cut». Loans and balance adjustments are not spending. Amounts are minor units of the base currency.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          month: stringProperty(
+            'Month to read, YYYY-MM. Omitted: the current month.'
+          ),
+        },
+        additionalProperties: false,
+      },
+      run: async (rawArguments) => {
+        const args = readArguments(rawArguments);
+        assertKnownArguments(args, ['month']);
+
+        return client.get('/api/v1/fixed-expenses', {
+          month: optionalString(args, 'month'),
+        });
+      },
+    },
+    {
+      name: 'save_fixed_expense',
+      description:
+        'Create a fixed expense, or change only the sent fields of the one with that name. A new one needs cadence, amount and at least one of category or matchTexts. Set active to false to remove it from the list. It never creates a movement: payments are recorded with create_expense and recognized by category and description.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: stringProperty('Name of the expense; it identifies the entry.'),
+          cadence: stringProperty(
+            'How often it is due. occasional = every few months, left out of the expected totals.',
+            { enum: ['monthly', 'yearly', 'occasional'] }
+          ),
+          amount: numberProperty(
+            'Approximate amount per month (or per year for yearly), in major units of the base currency.'
+          ),
+          category: stringProperty(
+            'Existing category name its payments must have.'
+          ),
+          matchTexts: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Texts that identify its payments: any of them inside the movement description, ignoring case and accents.',
+          },
+          note: stringProperty('Free note.'),
+          active: { type: 'boolean', description: 'false removes it.' },
+          idempotencyKey: IDEMPOTENCY_PROPERTY,
+        },
+        required: ['name'],
+        additionalProperties: false,
+      },
+      run: async (rawArguments) => {
+        const args = readArguments(rawArguments);
+        assertKnownArguments(args, [
+          'name',
+          'cadence',
+          'amount',
+          'category',
+          'matchTexts',
+          'note',
+          'active',
+          'idempotencyKey',
+        ]);
+
+        return client.post('/api/v1/fixed-expenses', {
+          body: {
+            name: requiredString(args, 'name'),
+            cadence: optionalString(args, 'cadence'),
+            amount: optionalPositiveNumber(args, 'amount'),
+            category: optionalString(args, 'category'),
+            matchTexts: optionalStringList(args, 'matchTexts'),
+            note: optionalString(args, 'note'),
+            active: optionalBoolean(args, 'active'),
+          },
+          idempotencyKey: resolveIdempotencyKey(
+            optionalString(args, 'idempotencyKey')
+          ),
         });
       },
     },

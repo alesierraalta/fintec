@@ -5,7 +5,7 @@ FinTec from outside the app: an MCP server and a `fintec` CLI over the same
 transfers and captures, without opening the app (spec T4, issues #149; specs
 S1, S3, S4).
 
-Both front ends are the **same ten operations** (`mcp/src/tools.ts`): the
+Both front ends are the **same operations** (`mcp/src/tools.ts`): the
 server registers them as MCP tools, the CLI maps a subcommand to the same
 argument object and calls the same `run`. They only ever talk HTTP — no
 Supabase client, no SQL, no service role — so the ledger cannot be reached
@@ -40,6 +40,8 @@ chmod 600 ~/.config/fintec/token
 | `get_tax_summary`    | `GET /api/v1/taxes/summary`          | paid-by-year tax charges per charge type (S1/S8)                       |
 | `get_igtf_estimate`  | `GET /api/v1/taxes/igtf`             | 3% of the year's non-VES payments, with its legal source (S3/S8)       |
 | `get_islr_estimate`  | `GET /api/v1/taxes/islr`             | annual ISLR of a resident individual, step by step (S4/S8)             |
+| `get_fixed_expenses` | `GET /api/v1/fixed-expenses`         | fixed expenses without a date, paid this month and the rest (MCP only) |
+| `save_fixed_expense` | `POST /api/v1/fixed-expenses`        | create or edit by name; needs `Idempotency-Key` (MCP only)             |
 
 Every tool advertises a plain JSON Schema input object and rejects an unknown
 argument instead of silently ignoring it (a typo like `ammount` must not look
