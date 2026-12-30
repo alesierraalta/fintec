@@ -190,7 +190,7 @@ export function parseFixedExpenseChanges(
   }
   if (body.amount !== undefined) {
     const minor =
-      typeof body.amount === 'number'
+      typeof body.amount === 'number' && Number.isFinite(body.amount)
         ? toMinorUnits(body.amount, baseCurrencyCode)
         : NaN;
     if (!Number.isSafeInteger(minor) || minor <= 0) {
@@ -220,6 +220,12 @@ export function parseFixedExpenseChanges(
     changes.matchTexts = body.matchTexts.map((item) =>
       text(item, 'matchTexts')
     );
+    // An accent alone normalizes to '', which every description contains.
+    if (changes.matchTexts.some((item) => normalize(item) === '')) {
+      throw new ValidationError('matchTexts needs letters or numbers', {
+        field: 'matchTexts',
+      });
+    }
   }
   if (body.note !== undefined) {
     changes.note = body.note === null ? null : text(body.note, 'note');

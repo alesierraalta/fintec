@@ -347,3 +347,78 @@ describe('POST /api/v1/fixed-expenses', () => {
     expect(update).not.toHaveBeenCalled();
   });
 });
+
+describe('/api/v1/fixed-expenses at the edges', () => {
+  it('rejects match texts that are only an accent, which would match everything', async () => {
+    list.mockResolvedValue([]);
+
+    for (const mark of ['^', '\u0301', '\u00b4']) {
+      const response = await post({
+        name: 'X',
+        cadence: 'monthly',
+        amount: 1,
+        matchTexts: [mark],
+      });
+      expect([mark, response.status]).toEqual([mark, 400]);
+    }
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('rejects unusable amounts as a bad request', async () => {
+    list.mockResolvedValue([]);
+
+    for (const amount of ['1e400', '1e300', '-5', '0.001', '"5"', 'null']) {
+      const response = await POST(
+        new NextRequest('http://fintec.test/api/v1/fixed-expenses', {
+          method: 'POST',
+          body: `{"name":"X","cadence":"monthly","matchTexts":["x"],"amount":${amount}}`,
+        })
+      );
+      expect([amount, response.status]).toEqual([amount, 400]);
+    }
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('refuses to remove the last way to recognize a payment', async () => {
+    list.mockResolvedValue([
+      fixed({ id: 'f1', name: 'OpenCode', matchTexts: ['opencode'] }),
+    ]);
+
+    expect((await post({ name: 'OpenCode', matchTexts: [] })).status).toBe(400);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('looks back twelve months across a year change', async () => {
+    list.mockResolvedValue([]);
+    await get('?month=2026-02');
+
+    expect(findByFilters.mock.calls[0][0]).toMatchObject({
+      dateFrom: '2025-03-01',
+      dateTo: '2026-02-28',
+    });
+  });
+
+  it('leaves inactive entries out and counts their payments as the rest', async () => {
+    list.mockResolvedValue([
+      fixed({ id: 'f1', name: 'Vieja', matchTexts: ['cine'], active: false }),
+    ]);
+    findByFilters.mockResolvedValue({
+      total: 1,
+      data: [
+        transactionRow({
+          id: 't1',
+          date: '2026-12-02',
+          amountMinor: 500,
+          description: 'Cine',
+        }),
+      ],
+    });
+
+    const { data } = await (await get()).json();
+    expect(data.items).toEqual([]);
+    expect(data.expected.monthlyMinor).toBe(0);
+    expect(data.spent.restByCategory).toEqual([
+      { category: 'Sin categoría', amountMinor: 500 },
+    ]);
+  });
+});
