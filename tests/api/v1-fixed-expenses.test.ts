@@ -13,7 +13,7 @@ import {
   updateFixedExpense,
   type FixedExpense,
 } from '@/repositories/supabase/fixed-expenses';
-import { TransactionType } from '@/types';
+import { CategoryKind } from '@/types';
 
 import { categoryRow, transactionRow } from './support/tax-backend';
 
@@ -99,10 +99,10 @@ beforeEach(() => {
   (createServerAppRepository as jest.Mock).mockReturnValue({
     categories: {
       findAll: async () => [
-        categoryRow('cat-pet', 'Mascota', TransactionType.EXPENSE),
-        categoryRow('cat-out', 'Salidas', TransactionType.EXPENSE),
-        categoryRow('cat-debt', 'Deudas', TransactionType.EXPENSE),
-        categoryRow('cat-phone', 'Saldo telefónico', TransactionType.EXPENSE),
+        categoryRow('cat-pet', 'Mascota', CategoryKind.EXPENSE),
+        categoryRow('cat-out', 'Salidas', CategoryKind.EXPENSE),
+        categoryRow('cat-debt', 'Deudas', CategoryKind.EXPENSE),
+        categoryRow('cat-phone', 'Saldo telefónico', CategoryKind.EXPENSE),
       ],
     },
     transactions: { findByFilters },
