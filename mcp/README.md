@@ -28,20 +28,20 @@ chmod 600 ~/.config/fintec/token
 
 ## Tools
 
-| Tool                 | HTTP                                 | Notes                                                                  |
-| -------------------- | ------------------------------------ | ---------------------------------------------------------------------- |
-| `list_accounts`      | `GET /api/v1/accounts`               | balances in minor and major units                                      |
-| `get_balance`        | `GET /api/v1/accounts` + local match | account by name (case-insensitive) or id                               |
-| `query_transactions` | `GET /api/v1/transactions`           | date range, type, account, category, `q`, page/limit                   |
-| `create_expense`     | `POST /api/v1/expenses`              | needs `Idempotency-Key`                                                |
-| `create_transfer`    | `POST /api/v1/transfers`             | needs `Idempotency-Key` and, cross-currency, a positive `exchangeRate` |
-| `capture_upload`     | `POST /api/v1/captures`              | multipart for a path, JSON for base64 or text                          |
-| `list_pending`       | `GET /api/v1/pending`                | read only; settling stays a user action in the app                     |
-| `get_tax_summary`    | `GET /api/v1/taxes/summary`          | paid-by-year tax charges per charge type (S1/S8)                       |
-| `get_igtf_estimate`  | `GET /api/v1/taxes/igtf`             | 3% of the year's non-VES payments, with its legal source (S3/S8)       |
-| `get_islr_estimate`  | `GET /api/v1/taxes/islr`             | annual ISLR of a resident individual, step by step (S4/S8)             |
-| `get_fixed_expenses` | `GET /api/v1/fixed-expenses`         | fixed expenses without a date, paid this month and the rest (MCP only) |
-| `save_fixed_expense` | `POST /api/v1/fixed-expenses`        | create or edit by name; needs `Idempotency-Key` (MCP only)             |
+| Tool                 | HTTP                                 | Notes                                                                     |
+| -------------------- | ------------------------------------ | ------------------------------------------------------------------------- |
+| `list_accounts`      | `GET /api/v1/accounts`               | balances in minor and major units                                         |
+| `get_balance`        | `GET /api/v1/accounts` + local match | account by name (case-insensitive) or id                                  |
+| `query_transactions` | `GET /api/v1/transactions`           | date range, type, account, category, `q`, page/limit                      |
+| `create_expense`     | `POST /api/v1/expenses`              | needs `Idempotency-Key`                                                   |
+| `create_transfer`    | `POST /api/v1/transfers`             | needs `Idempotency-Key` and, cross-currency, a positive `exchangeRate`    |
+| `capture_upload`     | `POST /api/v1/captures`              | multipart for a path, JSON for base64 or text                             |
+| `list_pending`       | `GET /api/v1/pending`                | read only; settling stays a user action in the app                        |
+| `get_tax_summary`    | `GET /api/v1/taxes/summary`          | paid-by-year tax charges per charge type (S1/S8)                          |
+| `get_igtf_estimate`  | `GET /api/v1/taxes/igtf`             | 3% of the year's non-VES payments, with its legal source (S3/S8)          |
+| `get_islr_estimate`  | `GET /api/v1/taxes/islr`             | annual ISLR of a resident individual, step by step (S4/S8)                |
+| `get_fixed_expenses` | `GET /api/v1/fixed-expenses`         | fixed expenses, month income, rest of the spending and savings (MCP only) |
+| `save_fixed_expense` | `POST /api/v1/fixed-expenses`        | create or edit by name; needs `Idempotency-Key` (MCP only)                |
 
 Every tool advertises a plain JSON Schema input object and rejects an unknown
 argument instead of silently ignoring it (a typo like `ammount` must not look

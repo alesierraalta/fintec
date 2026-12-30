@@ -13,7 +13,7 @@ import {
   updateFixedExpense,
   type FixedExpense,
 } from '@/repositories/supabase/fixed-expenses';
-import { CategoryKind } from '@/types';
+import { CategoryKind, TransactionType, type Transaction } from '@/types';
 
 import { categoryRow, transactionRow } from './support/tax-backend';
 
@@ -64,10 +64,13 @@ const findByFilters = jest.fn();
 const fixed = (
   overrides: Partial<FixedExpense> & Pick<FixedExpense, 'id' | 'name'>
 ): FixedExpense => ({
+  direction: 'expense',
   cadence: 'monthly',
   amountBaseMinor: 1000,
   categoryId: null,
   matchTexts: [],
+  payFromDay: null,
+  payToDay: null,
   note: null,
   active: true,
   ...overrides,
@@ -294,10 +297,13 @@ describe('POST /api/v1/fixed-expenses', () => {
     expect(requireToken).toHaveBeenCalledWith(expect.anything(), 'write');
     expect(create).toHaveBeenCalledWith(expect.anything(), 'user-a', {
       name: 'Saldo',
+      direction: 'expense',
       cadence: 'monthly',
       amountBaseMinor: 250,
       categoryId: 'cat-phone',
       matchTexts: [],
+      payFromDay: null,
+      payToDay: null,
       note: null,
       active: true,
     });
@@ -450,5 +456,179 @@ describe('/api/v1/fixed-expenses at the edges', () => {
     expect(data.spent.restByCategory).toEqual([
       { category: 'Sin categoría', amountMinor: 500 },
     ]);
+  });
+});
+
+describe('recurring income and savings (#171)', () => {
+  const salary = fixed({
+    id: 'salary',
+    name: 'Sueldo',
+    direction: 'income',
+    amountBaseMinor: 150_800,
+    matchTexts: ['sueldo'],
+    payFromDay: 30,
+    payToDay: 5,
+  });
+  const income = (
+    id: string,
+    date: string,
+    amountMinor: number,
+    description: string,
+    extra: Partial<Transaction> = {}
+  ) =>
+    transactionRow({
+      id,
+      date,
+      amountMinor,
+      description,
+      type: TransactionType.INCOME,
+      ...extra,
+    });
+  /** Filters by type, date and tag in the query, and returns no tags. */
+  const ledger = (rows: Transaction[]) =>
+    findByFilters.mockImplementation(
+      async (filters: {
+        types: string[];
+        dateFrom: string;
+        dateTo: string;
+        tags?: string[];
+      }) => {
+        const data = rows
+          .filter(
+            (row) =>
+              filters.types.includes(row.type) &&
+              row.date >= filters.dateFrom &&
+              row.date <= filters.dateTo &&
+              (!filters.tags ||
+                row.tags?.some((tag) => filters.tags?.includes(tag)))
+          )
+          .map((row) => ({ ...row, tags: undefined }));
+        return { data, total: data.length };
+      }
+    );
+  const read = async (month: string) =>
+    (await (await get(`?month=${month}`)).json()).data;
+
+  it('gives each month one salary although the pay date jumps months', async () => {
+    list.mockResolvedValue([salary]);
+    ledger([
+      income('s1', '2026-08-31', 127_600, 'sueldo'),
+      income('s2', '2026-10-06', 127_600, 'Sueldo'),
+      income('s3', '2026-11-06', 127_600, 'Sueldo'),
+      income('s4', '2026-11-27', 162_400, 'Sueldo'),
+      income('s5', '2027-01-02', 150_800, 'Sueldo'),
+    ]);
+
+    const received: Record<string, number> = {};
+    for (const month of ['08', '09', '10', '11', '12']) {
+      received[month] = (await read(`2026-${month}`)).income.recurringMinor;
+    }
+
+    expect(received).toEqual({
+      '08': 127_600,
+      '09': 127_600,
+      '10': 127_600,
+      '11': 162_400,
+      '12': 150_800,
+    });
+  });
+
+  it('computes what was saved without debts, adjustments or refunds as income', async () => {
+    list.mockResolvedValue([salary]);
+    ledger([
+      income('s', '2026-12-30', 100_000, 'Sueldo'),
+      income('gift', '2026-12-10', 5_000, 'Regalo'),
+      income('refund', '2026-12-11', 2_000, 'Mi parte', {
+        tags: ['reembolso'],
+      }),
+      income('own', '2026-12-12', 9_000, 'Venta', { tags: ['cambio-propio'] }),
+      income('debt', '2026-12-13', 7_000, 'Me pagó', {
+        categoryId: 'cat-debt',
+      }),
+      income('next', '2027-01-20', 4_000, 'Otro mes'),
+      transactionRow({
+        id: 'e',
+        date: '2026-12-14',
+        categoryId: 'cat-out',
+        amountMinor: 27_000,
+        description: 'Cine',
+      }),
+    ]);
+
+    const data = await read('2026-12');
+
+    expect(data.income).toMatchObject({
+      expectedMonthlyMinor: 150_800,
+      recurringMinor: 100_000,
+      otherMinor: 5_000,
+      otherByCategory: [{ category: 'Sin categoría', amountMinor: 5_000 }],
+      refundsMinor: 2_000,
+      totalMinor: 105_000,
+    });
+    expect(data.saved).toEqual({ amountMinor: 80_000, rate: 0.7619 });
+    // The income is not one of the fixed expenses.
+    expect(data.items).toEqual([]);
+    expect(data.expected.monthlyMinor).toBe(0);
+  });
+
+  it('gives a payment outside the window to the month whose window is nearer', async () => {
+    list.mockResolvedValue([salary]);
+    ledger([
+      income('late', '2026-10-10', 127_600, 'Sueldo'),
+      income('early', '2026-10-25', 162_400, 'Sueldo'),
+    ]);
+
+    expect((await read('2026-09')).income.recurringMinor).toBe(127_600);
+    expect((await read('2026-10')).income.recurringMinor).toBe(162_400);
+  });
+
+  it('reports no savings rate for a month without income', async () => {
+    list.mockResolvedValue([salary]);
+    ledger([]);
+
+    expect((await read('2026-04')).saved).toEqual({
+      amountMinor: 0,
+      rate: null,
+    });
+  });
+
+  it('saves an income with its pay window', async () => {
+    list.mockResolvedValue([]);
+    create.mockImplementation(async (_client, _user, input) => input);
+
+    const response = await post({
+      name: 'Sueldo',
+      direction: 'income',
+      cadence: 'monthly',
+      amount: 1508,
+      matchTexts: ['sueldo'],
+      payFromDay: 30,
+      payToDay: 5,
+    });
+
+    expect(response.status).toBe(200);
+    expect(create.mock.calls[0][2]).toMatchObject({
+      direction: 'income',
+      amountBaseMinor: 150_800,
+      payFromDay: 30,
+      payToDay: 5,
+    });
+  });
+
+  it('rejects a broken pay window or direction', async () => {
+    list.mockResolvedValue([salary]);
+
+    for (const change of [
+      { payFromDay: 0 },
+      { payToDay: 32 },
+      { payFromDay: 1.5 },
+      { payFromDay: '30' },
+      { payToDay: null },
+      { direction: 'transfer' },
+    ]) {
+      const response = await post({ name: 'Sueldo', ...change });
+      expect([change, response.status]).toEqual([change, 400]);
+    }
+    expect(update).not.toHaveBeenCalled();
   });
 });

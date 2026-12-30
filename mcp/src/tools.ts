@@ -668,7 +668,7 @@ export function createFintecTools(context: FintecToolContext): FintecTool[] {
     {
       name: 'get_fixed_expenses',
       description:
-        "Read the user's fixed expenses: what they always have to pay but on no set date (monthly, yearly or occasional). Returns the expected totals, what was already paid of each one in the month with its last payment, and the rest of the month's spending by category, so it answers both «what is my minimum» and «what can I cut». Loans and balance adjustments are not spending. Amounts are minor units of the base currency.",
+        "Read the user's fixed expenses: what they always have to pay but on no set date (monthly, yearly or occasional). Returns the expected totals, what was already paid of each one in the month with its last payment, and the rest of the month's spending by category, so it answers both «what is my minimum» and «what can I cut». It also returns the month's income (recurring and other), refunds, the amount saved and the savings rate; a recurring income paid in the first days of a month counts for the month before when its pay window crosses the end of the month. Loans, debt repayments and balance adjustments are neither spending nor income. Amounts are minor units of the base currency.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -690,11 +690,20 @@ export function createFintecTools(context: FintecToolContext): FintecTool[] {
     {
       name: 'save_fixed_expense',
       description:
-        'Create a fixed expense, or change only the sent fields of the one with that name. A new one needs cadence, amount and at least one of category or matchTexts. Set active to false to remove it from the list. It never creates a movement: payments are recorded with create_expense and recognized by category and description.',
+        'Create a fixed expense or a recurring income (direction: income), or change only the sent fields of the one with that name. A new one needs cadence, amount and at least one of category or matchTexts. Set active to false to remove it from the list. It never creates a movement: payments are recorded with create_expense and recognized by category and description.',
       inputSchema: {
         type: 'object',
         properties: {
           name: stringProperty('Name of the expense; it identifies the entry.'),
+          direction: stringProperty('Omitted for a new one: expense.', {
+            enum: ['expense', 'income'],
+          }),
+          payFromDay: {
+            type: 'integer',
+            description:
+              'First day of the month its payment usually lands, 1-31. Send with payToDay; from 30 to 5 crosses the end of the month.',
+          },
+          payToDay: { type: 'integer', description: 'Last usual day, 1-31.' },
           cadence: stringProperty(
             'How often it is due. occasional = every few months, left out of the expected totals.',
             { enum: ['monthly', 'yearly', 'occasional'] }
@@ -722,6 +731,9 @@ export function createFintecTools(context: FintecToolContext): FintecTool[] {
         const args = readArguments(rawArguments);
         assertKnownArguments(args, [
           'name',
+          'direction',
+          'payFromDay',
+          'payToDay',
           'cadence',
           'amount',
           'category',
@@ -734,6 +746,12 @@ export function createFintecTools(context: FintecToolContext): FintecTool[] {
         return client.post('/api/v1/fixed-expenses', {
           body: {
             name: requiredString(args, 'name'),
+            direction: optionalString(args, 'direction'),
+            payFromDay: optionalInteger(args, 'payFromDay', {
+              min: 1,
+              max: 31,
+            }),
+            payToDay: optionalInteger(args, 'payToDay', { min: 1, max: 31 }),
             cadence: optionalString(args, 'cadence'),
             amount: optionalPositiveNumber(args, 'amount'),
             category: optionalString(args, 'category'),
